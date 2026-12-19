@@ -921,6 +921,8 @@ typedef struct {        /* RTCM control struct type */
     int ephset;         /* input ephemeris set (0-1) */
     gtime_t tnav;       /* time tag for nav messages (updated by obs time and
                            by time of ephemeris if differ more than tolerance) */
+    gtime_t tnavc;      /* candidate of nav time tag by ephemeris time */
+    int tnavsat;        /* satellite of candidate nav time tag */
     double cp[MAXSAT][NFREQ+NEXOBS]; /* carrier-phase measurement */
     uint16_t lock[MAXSAT][NFREQ+NEXOBS]; /* lock time */
     uint16_t loss[MAXSAT][NFREQ+NEXOBS]; /* loss of lock count */

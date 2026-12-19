@@ -38,6 +38,7 @@
 *                           add rtcm option -GALINAV, -GALFNAV
 *           2018/11/05 1.11 add notes for api gen_rtcm3()
 *           2020/11/30 1.12 modify API gen_rtcm3()
+*           2026/12/18 1.13 initialize nav time tag (tnav) in init_rtcm()
 *                           support NavIC/IRNSS MSM and ephemeris (ref [17])
 *                           allocate double size of ephemeris buffer to support
 *                            multiple ephemeris sets in init_rtcm()
@@ -75,6 +76,8 @@ extern int init_rtcm(rtcm_t *rtcm)
     
     rtcm->staid=rtcm->stah=rtcm->seqno=rtcm->outtype=0;
     rtcm->time=rtcm->time_s=time0;
+    rtcm->tnav=rtcm->tnavc=time0;
+    rtcm->tnavsat=0;
     rtcm->sta.name[0]=rtcm->sta.marker[0]='\0';
     rtcm->sta.antdes[0]=rtcm->sta.antsno[0]='\0';
     rtcm->sta.rectype[0]=rtcm->sta.recver[0]=rtcm->sta.recsno[0]='\0';

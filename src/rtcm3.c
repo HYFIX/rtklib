@@ -48,6 +48,10 @@
 *                           time and by eph time if differs over tolerance)
 *                           fix GLONASS eph date in RTCM3 file without obs
 *                           check range of tk,tb in MT1020
+*           2026/12/18 1.24 move nav time tag by eph time only if two eph of
+*                           different satellites agree (reject single outlier)
+*                           use 13bit BDT week of MT1042 without rollover adj
+*                           set nav time tag with external time (-RT_INP)
 *                           use API code2idx() to get freq-index
 *                           use API code2freq() to get carrier frequency
 *                           use integer types in stdint.h
@@ -292,18 +296,23 @@ static gtime_t navtime(rtcm_t *rtcm)
     }
     return rtcm->tnav;
 }
-/* update time tag for nav messages by ephemeris time ------------------------*/
-static void updnavtime(rtcm_t *rtcm, gtime_t time)
+/* update time tag for nav messages by ephemeris time ------------------------
+* the tag is moved only if ephemerides of two different satellites agree with
+* each other and differ from the tag more than the tolerance, so that a single
+* stale or future ephemeris does not move the tag */
+static void updnavtime(rtcm_t *rtcm, gtime_t time, int sat)
 {
-    if (fabs(timediff(time,navtime(rtcm)))>TTOL_NAV) rtcm->tnav=time;
-}
-/* adjust weekly rollover of BDS time ----------------------------------------*/
-static int adjbdtweek(int week)
-{
-    int w;
-    (void)time2bdt(gpst2bdt(utc2gpst(timeget())),&w);
-    if (w<1) w=1; /* use 2006/1/1 if time is earlier than 2006/1/1 */
-    return week+(w-week+512)/1024*1024;
+    if (fabs(timediff(time,navtime(rtcm)))<=TTOL_NAV) return;
+    
+    if (rtcm->tnavc.time&&rtcm->tnavsat!=sat&&
+        fabs(timediff(time,rtcm->tnavc))<=TTOL_NAV) {
+        rtcm->tnav=time;
+        rtcm->tnavc.time=0; rtcm->tnavc.sec=0.0;
+        rtcm->tnavsat=0;
+        return;
+    }
+    rtcm->tnavc=time;
+    rtcm->tnavsat=sat;
 }
 /* adjust daily rollover of GLONASS time -------------------------------------*/
 static void adjday_glot(rtcm_t *rtcm, double tod)
@@ -925,7 +934,7 @@ static int decode_type1019(rtcm_t *rtcm)
     if      (tt<-302400.0) eph.week++;
     else if (tt>=302400.0) eph.week--;
     eph.toe=gpst2time(eph.week,eph.toes);
-    updnavtime(rtcm,eph.toe);
+    updnavtime(rtcm,eph.toe,sat);
     eph.toc=gpst2time(eph.week,toc);
     eph.ttr=rtcm->time;
     eph.A=sqrtA*sqrtA;
@@ -999,7 +1008,7 @@ static int decode_type1020(rtcm_t *rtcm)
     
     /* update nav time tag by tof if differs more than tolerance, so the day
        is tracked in stream without obs (e.g. 24h broadcast ephemeris) */
-    updnavtime(rtcm,geph.tof);
+    updnavtime(rtcm,geph.tof,sat);
     tow=time2gpst(gpst2utc(rtcm->tnav),&week);
     tod=fmod(tow,86400.0); tow-=tod;
     toe=tb*900.0-10800.0; /* lt->utc */
@@ -1262,7 +1271,7 @@ static int decode_type1041(rtcm_t *rtcm)
     if      (tt<-302400.0) eph.week++;
     else if (tt>=302400.0) eph.week--;
     eph.toe=gpst2time(eph.week,eph.toes);
-    updnavtime(rtcm,eph.toe);
+    updnavtime(rtcm,eph.toe,sat);
     eph.toc=gpst2time(eph.week,toc);
     eph.ttr=rtcm->time;
     eph.A=sqrtA*sqrtA;
@@ -1335,7 +1344,7 @@ static int decode_type1044(rtcm_t *rtcm)
     if      (tt<-302400.0) eph.week++;
     else if (tt>=302400.0) eph.week--;
     eph.toe=gpst2time(eph.week,eph.toes);
-    updnavtime(rtcm,eph.toe);
+    updnavtime(rtcm,eph.toe,sat);
     eph.toc=gpst2time(eph.week,toc);
     eph.ttr=rtcm->time;
     eph.A=sqrtA*sqrtA;
@@ -1413,7 +1422,7 @@ static int decode_type1045(rtcm_t *rtcm)
     if      (tt<-302400.0) eph.week++;
     else if (tt>=302400.0) eph.week--;
     eph.toe=gpst2time(eph.week,eph.toes);
-    updnavtime(rtcm,eph.toe);
+    updnavtime(rtcm,eph.toe,sat);
     eph.toc=gpst2time(eph.week,toc);
     eph.ttr=rtcm->time;
     eph.A=sqrtA*sqrtA;
@@ -1494,7 +1503,7 @@ static int decode_type1046(rtcm_t *rtcm)
     if      (tt<-302400.0) eph.week++;
     else if (tt>=302400.0) eph.week--;
     eph.toe=gpst2time(eph.week,eph.toes);
-    updnavtime(rtcm,eph.toe);
+    updnavtime(rtcm,eph.toe,sat);
     eph.toc=gpst2time(eph.week,toc);
     eph.ttr=rtcm->time;
     eph.A=sqrtA*sqrtA;
@@ -1563,12 +1572,12 @@ static int decode_type1042(rtcm_t *rtcm)
         return -1;
     }
     eph.sat=sat;
-    eph.week=adjbdtweek(week);
+    eph.week=week; /* 13bit bdt-week (no rollover until 2163) */
     tt=timediff(bdt2gpst(bdt2time(eph.week,eph.toes)),navtime(rtcm));
     if      (tt<-302400.0) eph.week++;
     else if (tt>=302400.0) eph.week--;
     eph.toe=bdt2gpst(bdt2time(eph.week,eph.toes)); /* bdt -> gpst */
-    updnavtime(rtcm,eph.toe);
+    updnavtime(rtcm,eph.toe,sat);
     eph.toc=bdt2gpst(bdt2time(eph.week,toc));      /* bdt -> gpst */
     eph.ttr=rtcm->time;
     eph.A=sqrtA*sqrtA;
@@ -3000,7 +3009,7 @@ extern int decode_rtcm3(rtcm_t *rtcm)
     /* real-time input option */
     if (strstr(rtcm->opt,"-RT_INP")) {
         tow=time2gpst(utc2gpst(timeget()),&week);
-        rtcm->time=gpst2time(week,floor(tow));
+        rtcm->time=rtcm->tnav=gpst2time(week,floor(tow));
     }
     switch (type) {
         case 1001: ret=decode_type1001(rtcm); break; /* not supported */

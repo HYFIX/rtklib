@@ -400,7 +400,7 @@ int main(int argc, char **argv)
     }
     while ((index=select_next(streams,nfile))>=0) {
         geod_stream_t *s=&streams[index];
-        s->rtcm.time=utc_ms_time(s->utc_ms);
+        s->rtcm.time=s->rtcm.tnav=utc_ms_time(s->utc_ms);
         for (i=0;i<(int)s->length;i++) {
             ret=input_rtcm3(&s->rtcm,s->payload[i]);
             if (ret) apply_message(s,ret,nav,&popt,&rover,&base,rtk,out,&sopt,&solutions);

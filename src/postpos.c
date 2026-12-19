@@ -217,7 +217,7 @@ static void update_rtcm_ssr(gtime_t time)
         if (fp_rtcm) fclose(fp_rtcm);
         fp_rtcm=fopen(path,"rb");
         if (fp_rtcm) {
-            rtcm.time=time;
+            rtcm.time=rtcm.tnav=time;
             input_rtcm3f(&rtcm,fp_rtcm);
             trace(2,"rtcm file open: %s\n",path);
         }

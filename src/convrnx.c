@@ -46,6 +46,9 @@
 *           2026/11/12 1.x  add scan_rtcm3_time() to estimate approx time of RTCM3
 *                           use nav time tag for nav messages of RTCM
 *                           clear obs data before conversion pass
+*           2026/12/18 1.x  use 13bit BDT week without rollover in
+*                           scan_rtcm3_time()
+*                           use nav time tag only for RTCM file without obs
 *-----------------------------------------------------------------------------*/
 #include "rtklib.h"
 
@@ -80,6 +83,7 @@ typedef struct {                /* stream file type */
     int ephsat,ephset;          /* satelite and set of input ephemeris */
     gtime_t time;               /* current time */
     gtime_t tstart;             /* start time */
+    int    nobsin;              /* number of obs epochs input in current file */
     obs_t  *obs;                /* pointer to input observation data */
     nav_t  *nav;                /* pointer to input navigation data */
     sta_t  *sta;                /* pointer to input station parameters */
@@ -254,8 +258,11 @@ static int input_strfile(strfile_t *str)
     }
     else if (str->format==STRFMT_RTCM3) {
         if ((type=input_rtcm3f(&str->rtcm,str->fp))>=1) {
-            /* nav message: use nav time tag (obs time or ephemeris time) */
-            str->time=type==2&&str->rtcm.tnav.time?str->rtcm.tnav:str->rtcm.time;
+            /* nav message in file without obs: use nav time tag (ephemeris
+               time), otherwise obs time is used for screening */
+            if (type==1) str->nobsin++;
+            str->time=type==2&&!str->nobsin&&str->rtcm.tnav.time?
+                      str->rtcm.tnav:str->rtcm.time;
             str->ephsat=str->rtcm.ephsat;
             str->ephset=str->rtcm.ephset;
             str->staid=str->rtcm.staid;
@@ -294,6 +301,9 @@ static int open_strfile(strfile_t *str, const char *file)
             return 0;
         }
         str->rtcm.time=str->rtcm.tnav=str->time;
+        str->rtcm.tnavc.time=0; str->rtcm.tnavc.sec=0.0;
+        str->rtcm.tnavsat=0;
+        str->nobsin=0;
     }
     else if (str->format<=MAXRCVFMT) {
         if (!(str->fp=fopen(file,"rb"))) {
@@ -1364,7 +1374,7 @@ static uint32_t scan_bitu(const uint8_t *buff, int pos, int len)
 *-----------------------------------------------------------------------------*/
 static int scan_eph_time(const uint8_t *buff, int len, gtime_t *toe, int *sys)
 {
-    int type=scan_bitu(buff,24,12),pw,pt,nw,nt,week,w;
+    int type=scan_bitu(buff,24,12),pw,pt,nw,nt,week;
     double toes,scale;
     
     /* position of week and toe, bits of week and toe (from message start) */
@@ -1386,10 +1396,8 @@ static int scan_eph_time(const uint8_t *buff, int len, gtime_t *toe, int *sys)
         case SYS_GAL: /* gst-week (unambiguous until 2077) */
             *toe=gpst2time(week+1024,toes);
             break;
-        case SYS_CMP: /* bdt-week (13bit) */
-            (void)time2bdt(gpst2bdt(utc2gpst(timeget())),&w);
-            if (w<1) w=1;
-            *toe=bdt2gpst(bdt2time(week+(w-week+512)/1024*1024,toes));
+        case SYS_CMP: /* bdt-week (13bit, unambiguous until 2163) */
+            *toe=bdt2gpst(bdt2time(week,toes));
             break;
         default: /* gps-week (10bit) resolved by current date */
             *toe=gpst2time(adjgpsweek(week),toes);

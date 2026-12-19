@@ -1671,7 +1671,7 @@ static int readrtcmfile(const char *file, gtime_t ts, gtime_t te, gtime_t tr, do
     }
     /* read rtcm file */
     init_rtcm(rtcm);
-    rtcm->time=rtcm->time_s=tr;
+    rtcm->time=rtcm->time_s=rtcm->tnav=tr;
     while (fp&&!feof(fp)&&(data=fgetc(fp))!=EOF) {
         ret=input_rtcm3(rtcm,data);
         if (ret==1) {
