@@ -1131,6 +1131,10 @@ typedef struct {        /* satellite status type */
     double gf[NFREQ-1]; /* geometry-free phase (m) */
     double mw[NFREQ-1]; /* MW-LC (m) */
     double phw;         /* phase windup (cycle) */
+    double wlm,wlv;     /* SD MW wide-lane mean and sum of squared dev (cycle)
+                           for RTK iono-free WL/NL AR */
+    int wln;            /* number of SD MW wide-lane samples */
+    double wlf[2];      /* frequencies of SD MW wide-lane (Hz) */
     gtime_t pt[2][NFREQ]; /* previous carrier-phase time */
     double ph[2][NFREQ]; /* previous carrier-phase observable (cycle) */
 } ssat_t;

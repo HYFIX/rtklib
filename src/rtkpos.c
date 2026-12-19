@@ -56,6 +56,7 @@
 #define SQRT(x)     ((x)<=0.0||(x)!=(x)?0.0:sqrt(x))
 #define MIN(x,y)    ((x)<=(y)?(x):(y))
 #define ROUND(x)    (int)floor((x)+0.5)
+#define MAXV(a,b)   ((a)>(b)?(a):(b))
 
 #define VAR_POS     SQR(30.0) /* initial variance of receiver pos (m^2) */
 #define VAR_VEL     SQR(10.0) /* initial variance of receiver vel ((m/s)^2) */
@@ -69,6 +70,11 @@
 #define MAXACC      30.0     /* max accel for doppler slip detection (m/s^2) */
 
 #define VAR_HOLDAMB 0.001    /* constraint to hold ambiguity (cycle^2) */
+#define WL_MINN     10       /* IFLC AR: min MW samples to fix wide-lane */
+#define WL_MAXFRAC  0.25     /* IFLC AR: max fraction of DD wide-lane (cycle) */
+#define WL_MAXSIG   0.15     /* IFLC AR: max std of DD wide-lane mean (cycle) */
+#define WL_MINSTD   0.2      /* IFLC AR: min std of single MW sample (cycle) */
+#define NL_MINFIX   4        /* IFLC AR: min DD ambiguities for NL search */
 
 #define TTOL_MOVEB  (1.0+2*DTTOL)
                              /* time sync tolerance for moving-baseline (s) */
@@ -764,7 +770,7 @@ static void detslp_dop(rtk_t *rtk, const obsd_t *obs, int i, int rcv,
 static void udbias(rtk_t *rtk, double tt, const obsd_t *obs, const int *sat,
                    const int *iu, const int *ir, int ns, const nav_t *nav)
 {
-    double cp,pr,cp1,cp2,pr1,pr2,*bias,offset,freqi,freq1,freq2,C1,C2;
+    double cp,pr,cp1,cp2,pr1,pr2,*bias,*mw,offset,freqi,freq1,freq2,C1,C2;
     int i,j,k,slip,reset,nf=NF(&rtk->opt);
     int pnf=rtk->opt.nf; /* frequency plan for selfreqidx (2 in IFLC) */
     
@@ -821,7 +827,7 @@ static void udbias(rtk_t *rtk, double tt, const obsd_t *obs, const int *sat,
             rtk->x[j]=0.0;
             rtk->ssat[sat[i]-1].lock[k]=-rtk->opt.minlock;
         }
-        bias=zeros(ns,1);
+        bias=zeros(ns,1); mw=zeros(ns,1);
         
         /* estimate approximate phase-bias by phase - code */
         for (i=j=0,offset=0.0;i<ns;i++) {
@@ -855,6 +861,16 @@ static void udbias(rtk_t *rtk, double tt, const obsd_t *obs, const int *sat,
                 C1= SQR(freq1)/(SQR(freq1)-SQR(freq2));
                 C2=-SQR(freq2)/(SQR(freq1)-SQR(freq2));
                 bias[i]=(C1*cp1*CLIGHT/freq1+C2*cp2*CLIGHT/freq2)-(C1*pr1+C2*pr2);
+                
+                /* SD MW wide-lane (cycle), skipped if half-cycle unresolved */
+                if (!((obs[iu[i]].LLI[p0]|obs[iu[i]].LLI[p1]|
+                       obs[ir[i]].LLI[q0]|obs[ir[i]].LLI[q1])&2)) {
+                    mw[i]=cp1-cp2-(freq1*pr1+freq2*pr2)/(freq1+freq2)*
+                          (freq1-freq2)/CLIGHT;
+                    if (mw[i]==0.0) mw[i]=1E-9;
+                    rtk->ssat[sat[i]-1].wlf[0]=freq1;
+                    rtk->ssat[sat[i]-1].wlf[1]=freq2;
+                }
             }
             if (rtk->x[IB(sat[i],k,&rtk->opt)]!=0.0) {
                 offset+=bias[i]-rtk->x[IB(sat[i],k,&rtk->opt)];
@@ -871,8 +887,22 @@ static void udbias(rtk_t *rtk, double tt, const obsd_t *obs, const int *sat,
         for (i=0;i<ns;i++) {
             if (bias[i]==0.0||rtk->x[IB(sat[i],k,&rtk->opt)]!=0.0) continue;
             initx(rtk,bias[i],SQR(rtk->opt.std[0]),IB(sat[i],k,&rtk->opt));
+            
+            /* new phase-bias: restart MW wide-lane average */
+            rtk->ssat[sat[i]-1].wln=0;
+            rtk->ssat[sat[i]-1].wlm=rtk->ssat[sat[i]-1].wlv=0.0;
         }
-        free(bias);
+        /* update SD MW wide-lane average (Welford) for iono-free AR */
+        for (i=0;i<ns&&rtk->opt.ionoopt==IONOOPT_IFLC;i++) {
+            ssat_t *ss=rtk->ssat+sat[i]-1;
+            double d;
+            if (mw[i]==0.0||rtk->x[IB(sat[i],k,&rtk->opt)]==0.0) continue;
+            d=mw[i]-ss->wlm;
+            ss->wln++;
+            ss->wlm+=d/ss->wln;
+            ss->wlv+=d*(mw[i]-ss->wlm);
+        }
+        free(bias); free(mw);
     }
 }
 /* temporal update of states --------------------------------------------------*/
@@ -2147,6 +2177,140 @@ static int resamb_multistep(rtk_t *rtk, double *bias, double *xa)
     return n_c;
 }
 
+/* resolve iono-free ambiguity by wide-lane/narrow-lane decomposition ---------
+* the iono-free (IF) phase-bias state of a DD pair (m) is decomposed as
+*   A_IF = lam_NL*N1 + lam_NL*f2/(f1-f2)*N_WL,  lam_NL=c/(f1+f2)
+* 1) N_WL: fixed by rounding the DD Melbourne-Wubbena wide-lane average
+* 2) N1  : narrow-lane float N1=A_IF/lam_NL-f2/(f1-f2)*N_WL, searched by
+*          LAMBDA with Q(N1)=Q(A_IF)/lam_NL^2 and validated by ratio-test
+* 3) fixed A_IF=lam_NL*(N1+f2/(f1-f2)*N_WL) is used for the conditional
+*    update of the float states and restored into xa
+* GLONASS (FDMA) is excluded. return number of fixed DD ambiguities
+*-----------------------------------------------------------------------------*/
+static int resamb_iflc(rtk_t *rtk, double *bias, double *xa)
+{
+    prcopt_t *opt=&rtk->opt;
+    ssat_t *si,*sj;
+    double *y,*yb,*DP,*Qb,*Qn,*Qab,*QQ,*db,*b,*lam,*cw,*nw,s[2],f1,f2,dw,sw;
+    int i,j,k,n,nb,info,nx=rtk->nx,na=rtk->na,*ix,*sel;
+    
+    trace(3,"resamb_iflc: nx=%d\n",nx);
+    
+    ix=imat(nx,2);
+    if ((nb=ddidx(rtk,ix))<=0) {
+        errmsg(rtk,"no valid double-difference\n");
+        free(ix);
+        return 0;
+    }
+    sel=imat(nb,1); lam=mat(nb,1); cw=mat(nb,1); nw=mat(nb,1);
+    
+    /* select DD pairs with fixed wide-lane */
+    for (k=n=0;k<nb;k++) {
+        si=rtk->ssat+(ix[k*2  ]-na)%MAXSAT;
+        sj=rtk->ssat+(ix[k*2+1]-na)%MAXSAT;
+        sj->fix[0]=1;
+        if (si->sys==SYS_GLO||si->wln<WL_MINN||sj->wln<WL_MINN) continue;
+        f1=si->wlf[0]; f2=si->wlf[1];
+        if (f1<=f2||sj->wlf[0]!=f1||sj->wlf[1]!=f2) continue;
+        
+        dw=si->wlm-sj->wlm; /* DD wide-lane: ref - target as y=x[ref]-x[tgt] */
+        sw=sqrt(MAXV(si->wlv/(si->wln-1),SQR(WL_MINSTD))/si->wln+
+                MAXV(sj->wlv/(sj->wln-1),SQR(WL_MINSTD))/sj->wln);
+        if (fabs(dw-ROUND(dw))>WL_MAXFRAC||sw>WL_MAXSIG) {
+            trace(3,"resamb_iflc: WL not fixed sat=%d-%d dw=%.3f sw=%.3f\n",
+                  (ix[k*2]-na)%MAXSAT+1,(ix[k*2+1]-na)%MAXSAT+1,dw,sw);
+            continue;
+        }
+        sel[n]=k;
+        nw [n]=ROUND(dw);
+        lam[n]=CLIGHT/(f1+f2);
+        cw [n]=f2/(f1-f2);
+        n++;
+    }
+    /* reference satellites keep fix=2 only if any target in their group */
+    for (k=0;k<nb;k++) rtk->ssat[(ix[k*2]-na)%MAXSAT].fix[0]=1;
+    
+    if (n<NL_MINFIX) {
+        trace(3,"resamb_iflc: too few WL fixed (n=%d nb=%d)\n",n,nb);
+        free(ix); free(sel); free(lam); free(cw); free(nw);
+        return 0;
+    }
+    y=mat(n,1); yb=mat(n,1); DP=mat(n,nx-na); Qb=mat(n,n); Qn=mat(n,n);
+    Qab=mat(na,n); QQ=mat(na,n); db=mat(n,1); b=mat(n,2);
+    
+    /* DD IF ambiguity (m) and covariances, Qb=D*Qc*D', Qab=Qac*D' */
+    for (i=0;i<n;i++) {
+        k=sel[i];
+        y[i]=rtk->x[ix[k*2]]-rtk->x[ix[k*2+1]];
+    }
+    for (j=0;j<nx-na;j++) for (i=0;i<n;i++) {
+        k=sel[i];
+        DP[i+j*n]=rtk->P[ix[k*2]+(na+j)*nx]-rtk->P[ix[k*2+1]+(na+j)*nx];
+    }
+    for (j=0;j<n;j++) for (i=0;i<n;i++) {
+        k=sel[j];
+        Qb[i+j*n]=DP[i+(ix[k*2]-na)*n]-DP[i+(ix[k*2+1]-na)*n];
+        Qn[i+j*n]=Qb[i+j*n]/(lam[i]*lam[j]);
+    }
+    for (j=0;j<n;j++) for (i=0;i<na;i++) {
+        k=sel[j];
+        Qab[i+j*na]=rtk->P[i+ix[k*2]*nx]-rtk->P[i+ix[k*2+1]*nx];
+    }
+    /* narrow-lane float ambiguity N1 (cycle) */
+    for (i=0;i<n;i++) yb[i]=y[i]/lam[i]-cw[i]*nw[i];
+    
+    rtk->sol.ratio=0.0;
+    
+    if ((info=lambda(n,2,yb,Qn,b,s))) {
+        errmsg(rtk,"lambda error (info=%d)\n",info);
+        n=0;
+    }
+    else {
+        rtk->sol.ratio=s[0]>0?(float)(s[1]/s[0]):0.0f;
+        if (rtk->sol.ratio>999.9) rtk->sol.ratio=999.9f;
+        
+        if (s[0]>0.0&&s[1]/s[0]<opt->thresar[0]) {
+            trace(3,"resamb_iflc: NL validation failed n=%d ratio=%.2f\n",n,
+                  rtk->sol.ratio);
+            n=0;
+        }
+    }
+    if (n>0) {
+        /* fixed DD IF ambiguity (m): A=lam_NL*(N1+cw*N_WL) */
+        for (i=0;i<n;i++) {
+            bias[i]=lam[i]*(b[i]+cw[i]*nw[i]);
+            y[i]-=bias[i];
+        }
+        for (i=0;i<na;i++) {
+            rtk->xa[i]=rtk->x[i];
+            for (j=0;j<na;j++) rtk->Pa[i+j*na]=rtk->P[i+j*nx];
+        }
+        if (!matinv(Qb,n)) {
+            /* xa=xa-Qab*Qb^-1*(y-A), Pa=Pa-Qab*Qb^-1*Qab' */
+            matmul("NN",n ,1,n, 1.0,Qb ,y ,0.0,db);
+            matmul("NN",na,1,n,-1.0,Qab,db,1.0,rtk->xa);
+            matmul("NN",na,n,n, 1.0,Qab,Qb,0.0,QQ);
+            matmul("NT",na,na,n,-1.0,QQ,Qab,1.0,rtk->Pa);
+            
+            /* restore SD IF ambiguity: x[tgt]=x[ref]-A for fixed pairs */
+            for (i=0;i<nx;i++) xa[i]=rtk->x[i];
+            for (i=0;i<na;i++) xa[i]=rtk->xa[i];
+            for (i=0;i<n;i++) {
+                k=sel[i];
+                xa[ix[k*2+1]]=rtk->x[ix[k*2]]-bias[i];
+                rtk->ssat[(ix[k*2  ]-na)%MAXSAT].fix[0]=2;
+                rtk->ssat[(ix[k*2+1]-na)%MAXSAT].fix[0]=2;
+            }
+            trace(3,"resamb_iflc: validation ok (nb=%d n=%d ratio=%.2f)\n",nb,n,
+                  rtk->sol.ratio);
+        }
+        else n=0;
+    }
+    free(ix); free(sel); free(lam); free(cw); free(nw);
+    free(y); free(yb); free(DP); free(Qb); free(Qn); free(Qab); free(QQ);
+    free(db); free(b);
+    return n;
+}
 /* resolve integer ambiguity by LAMBDA ---------------------------------------*/
 static int resamb_LAMBDA(rtk_t *rtk, double *bias, double *xa)
 {
@@ -2165,6 +2329,10 @@ static int resamb_LAMBDA(rtk_t *rtk, double *bias, double *xa)
     }
     if (rtk->opt.modear==ARMODE_WLNL||rtk->opt.modear==ARMODE_TCAR) {
         return resamb_multistep(rtk,bias,xa);
+    }
+    /* iono-free: IF ambiguity is not integer, use WL/NL decomposition */
+    if (rtk->opt.ionoopt==IONOOPT_IFLC) {
+        return resamb_iflc(rtk,bias,xa);
     }
     /* index of SD to DD transformation matrix D */
     ix=imat(nx,2);
@@ -2606,9 +2774,11 @@ static int relpos(rtk_t *rtk, const obsd_t *obs, int nu, int nr,
             if (valpos(rtk,v,R,vflg,nv,4.0)) {
                 
                 /* hold integer ambiguity */
-                /* BIE ambiguities are non-integer averages: never hold them */
+                /* BIE ambiguities are non-integer averages: never hold them
+                   (IFLC WL/NL fixed ambiguities are integer-consistent) */
                 if (++rtk->nfix>=rtk->opt.minfix&&
-                    rtk->opt.modear==ARMODE_FIXHOLD&&!bie_ar) {
+                    rtk->opt.modear==ARMODE_FIXHOLD&&
+                    (!bie_ar||rtk->opt.ionoopt==IONOOPT_IFLC)) {
                     holdamb(rtk,xa);
                 }
                 stat=SOLQ_FIX;
