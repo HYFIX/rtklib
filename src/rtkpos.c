@@ -2177,6 +2177,72 @@ static int resamb_multistep(rtk_t *rtk, double *bias, double *xa)
     return n_c;
 }
 
+/* partial AR of iono-free narrow-lane ---------------------------------------
+* drop DD ambiguities of the lowest-elevation target satellites one by one and
+* search the subset by LAMBDA with a stricter ratio threshold (same rules as
+* the partial AR of standard LAMBDA). On success the per-pair arrays (sel,lam,
+* cw,nw,y), Qb (n x n) and Qab (na x n) are compacted in place to the subset
+* and b holds the fixed NL ambiguities. return subset size (0: failed)
+*-----------------------------------------------------------------------------*/
+static int parnl_iflc(rtk_t *rtk, int n, const int *ix, int *sel, double *lam,
+                      double *cw, double *nw, double *y, double *yb,
+                      const double *Qn, double *Qb, double *Qab, double *b)
+{
+    prcopt_t *opt=&rtk->opt;
+    double *el,*ys,*Qs,*bs,s[2],thres;
+    int i,j,k,m,t,mmin,na=rtk->na,*ord,*idx,stat=0;
+    
+    mmin=NL_MINFIX; /* opt->minfix is the hold count, not a satellite count */
+    if (n-1<mmin) return 0;
+    
+    thres=opt->thresar[0]*1.5;
+    if (thres<3.5) thres=3.5;
+    
+    el=mat(n,1); ord=imat(n,1); idx=imat(n,1);
+    ys=mat(n,1); Qs=mat(n,n); bs=mat(n,2);
+    
+    /* order pairs by elevation of target satellite (descending) */
+    for (i=0;i<n;i++) {
+        el[i]=rtk->ssat[(ix[sel[i]*2+1]-na)%MAXSAT].azel[1];
+        ord[i]=i;
+    }
+    for (i=0;i<n-1;i++) for (j=i+1;j<n;j++) {
+        if (el[ord[i]]<el[ord[j]]) {t=ord[i]; ord[i]=ord[j]; ord[j]=t;}
+    }
+    for (m=n-1;m>=mmin&&!stat;m--) {
+        
+        /* highest m pairs in original order */
+        for (i=0;i<m;i++) idx[i]=ord[i];
+        for (i=0;i<m-1;i++) for (j=i+1;j<m;j++) {
+            if (idx[i]>idx[j]) {t=idx[i]; idx[i]=idx[j]; idx[j]=t;}
+        }
+        for (i=0;i<m;i++) {
+            ys[i]=yb[idx[i]];
+            for (j=0;j<m;j++) Qs[i+j*m]=Qn[idx[i]+idx[j]*n];
+        }
+        if (lambda(m,2,ys,Qs,bs,s)) continue;
+        
+        trace(3,"parnl_iflc: m=%d/%d ratio=%.2f thres=%.2f\n",m,n,
+              s[0]>0.0?s[1]/s[0]:0.0,thres);
+        
+        if (s[0]>0.0&&s[1]/s[0]<thres) continue;
+        
+        /* compact arrays to subset (idx ascending: in-place copy is safe) */
+        for (i=0;i<m;i++) {
+            k=idx[i];
+            sel[i]=sel[k]; lam[i]=lam[k]; cw[i]=cw[k]; nw[i]=nw[k]; y[i]=y[k];
+            b[i]=bs[i];
+        }
+        for (j=0;j<m;j++) for (i=0;i<m;i++) Qb[i+j*m]=Qb[idx[i]+idx[j]*n];
+        for (j=0;j<m;j++) for (i=0;i<na;i++) Qab[i+j*na]=Qab[i+idx[j]*na];
+        
+        rtk->sol.ratio=s[0]>0?(float)(s[1]/s[0]):999.9f;
+        if (rtk->sol.ratio>999.9) rtk->sol.ratio=999.9f;
+        stat=m;
+    }
+    free(el); free(ord); free(idx); free(ys); free(Qs); free(bs);
+    return stat;
+}
 /* resolve iono-free ambiguity by wide-lane/narrow-lane decomposition ---------
 * the iono-free (IF) phase-bias state of a DD pair (m) is decomposed as
 *   A_IF = lam_NL*N1 + lam_NL*f2/(f1-f2)*N_WL,  lam_NL=c/(f1+f2)
@@ -2185,6 +2251,8 @@ static int resamb_multistep(rtk_t *rtk, double *bias, double *xa)
 *          LAMBDA with Q(N1)=Q(A_IF)/lam_NL^2 and validated by ratio-test
 * 3) fixed A_IF=lam_NL*(N1+f2/(f1-f2)*N_WL) is used for the conditional
 *    update of the float states and restored into xa
+* if the ratio-test fails and partial AR is enabled, lower-elevation NL
+* ambiguities are dropped (parnl_iflc()).
 * GLONASS (FDMA) is excluded. return number of fixed DD ambiguities
 *-----------------------------------------------------------------------------*/
 static int resamb_iflc(rtk_t *rtk, double *bias, double *xa)
@@ -2270,9 +2338,12 @@ static int resamb_iflc(rtk_t *rtk, double *bias, double *xa)
         if (rtk->sol.ratio>999.9) rtk->sol.ratio=999.9f;
         
         if (s[0]>0.0&&s[1]/s[0]<opt->thresar[0]) {
+            extern int partial_ar;
             trace(3,"resamb_iflc: NL validation failed n=%d ratio=%.2f\n",n,
                   rtk->sol.ratio);
-            n=0;
+            
+            /* partial AR: subset of higher-elevation NL ambiguities */
+            n=partial_ar?parnl_iflc(rtk,n,ix,sel,lam,cw,nw,y,yb,Qn,Qb,Qab,b):0;
         }
     }
     if (n>0) {
