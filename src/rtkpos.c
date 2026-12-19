@@ -766,6 +766,7 @@ static void udbias(rtk_t *rtk, double tt, const obsd_t *obs, const int *sat,
 {
     double cp,pr,cp1,cp2,pr1,pr2,*bias,offset,freqi,freq1,freq2,C1,C2;
     int i,j,k,slip,reset,nf=NF(&rtk->opt);
+    int pnf=rtk->opt.nf; /* frequency plan for selfreqidx (2 in IFLC) */
     
     trace(3,"udbias  : tt=%.3f ns=%d\n",tt,ns);
     
@@ -785,8 +786,8 @@ static void udbias(rtk_t *rtk, double tt, const obsd_t *obs, const int *sat,
         
         /* update half-cycle valid flag */
         for (k=0;k<nf;k++) {
-            int pk=selfreqidx(obs+iu[i],nf,k,rtk->opt.freqopt);
-            int qk=selfreqidx(obs+ir[i],nf,k,rtk->opt.freqopt);
+            int pk=selfreqidx(obs+iu[i],pnf,k,rtk->opt.freqopt);
+            int qk=selfreqidx(obs+ir[i],pnf,k,rtk->opt.freqopt);
             rtk->ssat[sat[i]-1].half[k]=pk>=0&&qk>=0&&
                 !((obs[iu[i]].LLI[pk]&2)||(obs[ir[i]].LLI[qk]&2));
         }
@@ -824,8 +825,8 @@ static void udbias(rtk_t *rtk, double tt, const obsd_t *obs, const int *sat,
         
         /* estimate approximate phase-bias by phase - code */
         for (i=j=0,offset=0.0;i<ns;i++) {
-            int pk=selfreqidx(obs+iu[i],nf,k,rtk->opt.freqopt);
-            int qk=selfreqidx(obs+ir[i],nf,k,rtk->opt.freqopt);
+            int pk=selfreqidx(obs+iu[i],pnf,k,rtk->opt.freqopt);
+            int qk=selfreqidx(obs+ir[i],pnf,k,rtk->opt.freqopt);
             
             if (rtk->opt.ionoopt!=IONOOPT_IFLC) {
                 if (pk<0||qk<0) continue;
@@ -838,10 +839,10 @@ static void udbias(rtk_t *rtk, double tt, const obsd_t *obs, const int *sat,
             }
             else {
                 /* iono-free: always uses the two primary slots (0 and 1) */
-                int p0=selfreqidx(obs+iu[i],nf,0,rtk->opt.freqopt);
-                int p1=selfreqidx(obs+iu[i],nf,1,rtk->opt.freqopt);
-                int q0=selfreqidx(obs+ir[i],nf,0,rtk->opt.freqopt);
-                int q1=selfreqidx(obs+ir[i],nf,1,rtk->opt.freqopt);
+                int p0=selfreqidx(obs+iu[i],pnf,0,rtk->opt.freqopt);
+                int p1=selfreqidx(obs+iu[i],pnf,1,rtk->opt.freqopt);
+                int q0=selfreqidx(obs+ir[i],pnf,0,rtk->opt.freqopt);
+                int q1=selfreqidx(obs+ir[i],pnf,1,rtk->opt.freqopt);
                 if (p0<0||p1<0||q0<0||q1<0) continue;
                 cp1=sdobs(obs,iu[i],ir[i],p0,q0,1);
                 cp2=sdobs(obs,iu[i],ir[i],p1,q1,1);
@@ -1129,7 +1130,7 @@ static int ddres(rtk_t *rtk, const nav_t *nav, double dt, const double *x,
     prcopt_t *opt=&rtk->opt;
     double bl,dr[3],posu[3],posr[3],didxi=0.0,didxj=0.0,*im;
     double *tropr,*tropu,*dtdxr,*dtdxu,*Ri,*Rj,freqi,freqj,*Hi=NULL;
-    int i,j,k,m,f,nv=0,nb[NFREQ*4*2+2]={0},b=0,sysi,sysj,nf=NF(opt);
+    int i,j,k,m,f,nv=0,nb[6*NFREQ*2+2]={0},b=0,sysi,sysj,nf=NF(opt);
     
     trace(3,"ddres   : dt=%.1f nx=%d ns=%d\n",dt,rtk->nx,ns);
     
@@ -1338,6 +1339,8 @@ static int ddidx(rtk_t *rtk, int *ix)
                 }
                 else rtk->ssat[i-k].fix[f]=1;
             }
+            if (i>=k+MAXSAT) continue; /* no reference satellite */
+            
             for (j=k;j<k+MAXSAT;j++) {
                 if (i==j||rtk->x[j]==0.0||!test_sys(rtk->ssat[j-k].sys,m)||
                     !rtk->ssat[j-k].vsat[f]) {
@@ -1367,7 +1370,7 @@ static void restamb(rtk_t *rtk, const double *bias, int nb, double *xa)
     for (i=0;i<rtk->nx;i++) xa[i]=rtk->x [i];
     for (i=0;i<rtk->na;i++) xa[i]=rtk->xa[i];
     
-    for (m=0;m<5;m++) for (f=0;f<nf;f++) {
+    for (m=0;m<6;m++) for (f=0;f<nf;f++) { /* same systems as ddidx() */
         
         for (n=i=0;i<MAXSAT;i++) {
             if (!test_sys(rtk->ssat[i].sys,m)||rtk->ssat[i].fix[f]!=2) {
@@ -1394,7 +1397,7 @@ static void holdamb(rtk_t *rtk, const double *xa)
     
     v=mat(nb,1); H=zeros(nb,rtk->nx);
     
-    for (m=0;m<5;m++) for (f=0;f<nf;f++) {
+    for (m=0;m<6;m++) for (f=0;f<nf;f++) { /* same systems as ddidx() */
         
         for (n=i=0;i<MAXSAT;i++) {
             if (!test_sys(rtk->ssat[i].sys,m)||rtk->ssat[i].fix[f]!=2||
@@ -1636,7 +1639,7 @@ static int solve_lambda_constraint(rtk_t *rtk, const char *name, int nx, int n_c
             }
 
             free(sort_idx); free(var_val);
-            if (stat_sub > 0) return 1;
+            if (stat_sub > 0) stat=1; /* free buffers below */
         }
     } else {
         printf("%s AR: count=%d, ratio=failed (info=%d)\n", name, n_c, info);
@@ -1851,7 +1854,7 @@ static int solve_lambda_constraint_NL(rtk_t *rtk, int nx, int n_c, const double 
             }
             
             free(sort_idx); free(var_val);
-            if (stat_sub > 0) return stat_sub;
+            if (stat_sub > 0) stat=stat_sub; /* free buffers below */
         }
     } else {
         printf("NL AR: count=%d, ratio=failed (info=%d)\n", n_c, info);
@@ -2154,15 +2157,14 @@ static int resamb_LAMBDA(rtk_t *rtk, double *bias, double *xa)
 
     trace(3,"resamb_LAMBDA : nx=%d\n",nx);
     
-    if (rtk->opt.modear==ARMODE_WLNL||rtk->opt.modear==ARMODE_TCAR) {
-        return resamb_multistep(rtk,bias,xa);
-    }
-    
     rtk->sol.ratio=0.0;
     
     if (rtk->opt.mode<=PMODE_DGPS||rtk->opt.modear==ARMODE_OFF||
         rtk->opt.thresar[0]<1.0) {
         return 0;
+    }
+    if (rtk->opt.modear==ARMODE_WLNL||rtk->opt.modear==ARMODE_TCAR) {
+        return resamb_multistep(rtk,bias,xa);
     }
     /* index of SD to DD transformation matrix D */
     ix=imat(nx,2);
@@ -2213,31 +2215,40 @@ static int resamb_LAMBDA(rtk_t *rtk, double *bias, double *xa)
             rtk->sol.ratio=sm[0]>0?(float)(sm[1]/sm[0]):0.0f;
             if (rtk->sol.ratio>999.9) rtk->sol.ratio=999.9f;
 
-            printf("BIE AR: count=%d, ncand=%d, ratio=%.2f - APPLIED\n",
-                   nb,m,rtk->sol.ratio);
-
-            for (i=0;i<na;i++) {
-                rtk->xa[i]=rtk->x[i];
-                for (j=0;j<na;j++) rtk->Pa[i+j*na]=rtk->P[i+j*nx];
+            /* validation by ratio-test (same as ILS): without it every epoch
+               with nb>1 would be reported as fixed */
+            if (sm[0]>0.0&&sm[1]/sm[0]<opt->thresar[0]) {
+                trace(3,"resamb_LAMBDA(BIE): validation failed ratio=%.2f\n",
+                      rtk->sol.ratio);
+                nb=0;
             }
-            for (i=0;i<nb;i++) {
-                bias[i]=bias_bie[i];
-                y[i]-=bias_bie[i];
+            else {
+                printf("BIE AR: count=%d, ncand=%d, ratio=%.2f - APPLIED\n",
+                       nb,m,rtk->sol.ratio);
+
+                for (i=0;i<na;i++) {
+                    rtk->xa[i]=rtk->x[i];
+                    for (j=0;j<na;j++) rtk->Pa[i+j*na]=rtk->P[i+j*nx];
+                }
+                for (i=0;i<nb;i++) {
+                    bias[i]=bias_bie[i];
+                    y[i]-=bias_bie[i];
+                }
+                if (!matinv(Qb,nb)) {
+                    matmul("NN",nb,1,nb, 1.0,Qb ,y,0.0,db);
+                    matmul("NN",na,1,nb,-1.0,Qab,db,1.0,rtk->xa);
+
+                    /* covariance of BIE solution (Qa=Qa-Qab*Qb^-1*Qab') */
+                    matmul("NN",na,nb,nb, 1.0,Qab,Qb ,0.0,QQ);
+                    matmul("NT",na,na,nb,-1.0,QQ ,Qab,1.0,rtk->Pa);
+
+                    trace(3,"resamb_LAMBDA(BIE): nb=%d ncand=%d ratio=%.2f\n",
+                          nb,m,rtk->sol.ratio);
+
+                    restamb(rtk,bias,nb,xa);
+                }
+                else nb=0;
             }
-            if (!matinv(Qb,nb)) {
-                matmul("NN",nb,1,nb, 1.0,Qb ,y,0.0,db);
-                matmul("NN",na,1,nb,-1.0,Qab,db,1.0,rtk->xa);
-
-                /* covariance of BIE solution (Qa=Qa-Qab*Qb^-1*Qab') */
-                matmul("NN",na,nb,nb, 1.0,Qab,Qb ,0.0,QQ);
-                matmul("NT",na,na,nb,-1.0,QQ ,Qab,1.0,rtk->Pa);
-
-                trace(3,"resamb_LAMBDA(BIE): nb=%d ncand=%d ratio=%.2f\n",
-                      nb,m,rtk->sol.ratio);
-
-                restamb(rtk,bias,nb,xa);
-            }
-            else nb=0;
         }
         else {
             errmsg(rtk,"BIE lambda search failed (info=%d)\n",info_bie);
@@ -2595,8 +2606,9 @@ static int relpos(rtk_t *rtk, const obsd_t *obs, int nu, int nr,
             if (valpos(rtk,v,R,vflg,nv,4.0)) {
                 
                 /* hold integer ambiguity */
+                /* BIE ambiguities are non-integer averages: never hold them */
                 if (++rtk->nfix>=rtk->opt.minfix&&
-                    rtk->opt.modear==ARMODE_FIXHOLD) {
+                    rtk->opt.modear==ARMODE_FIXHOLD&&!bie_ar) {
                     holdamb(rtk,xa);
                 }
                 stat=SOLQ_FIX;
