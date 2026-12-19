@@ -46,6 +46,13 @@
 *                           add detecting cycle slips by L1-Lx GF phase jump
 *                           delete GLONASS IFB correction in ddres()
 *                           use integer types in stdint.h
+*           2026/12/18 1.17 fix review issues (IFLC bias init, BIE validation,
+*                           IRN restamb/holdamb, ddidx/ddres bounds, leaks)
+*                           add WL/NL AR for iono-free (IFLC) RTK with
+*                           partial AR of NL (resamb_iflc(), parnl_iflc())
+*                           add IFLC WL/NL AR threshold options
+*                           (pos2-iflcwlminn,-iflcwlmaxfrac,-iflcwlmaxsig,
+*                            -iflcwlminstd,-iflcnlminfix)
 *-----------------------------------------------------------------------------*/
 #include <stdarg.h>
 #include "rtklib.h"
@@ -70,11 +77,6 @@
 #define MAXACC      30.0     /* max accel for doppler slip detection (m/s^2) */
 
 #define VAR_HOLDAMB 0.001    /* constraint to hold ambiguity (cycle^2) */
-#define WL_MINN     10       /* IFLC AR: min MW samples to fix wide-lane */
-#define WL_MAXFRAC  0.25     /* IFLC AR: max fraction of DD wide-lane (cycle) */
-#define WL_MAXSIG   0.15     /* IFLC AR: max std of DD wide-lane mean (cycle) */
-#define WL_MINSTD   0.2      /* IFLC AR: min std of single MW sample (cycle) */
-#define NL_MINFIX   4        /* IFLC AR: min DD ambiguities for NL search */
 
 #define TTOL_MOVEB  (1.0+2*DTTOL)
                              /* time sync tolerance for moving-baseline (s) */
@@ -102,6 +104,13 @@ static char file_stat[1024]="";  /* rtk status file original path */
 static gtime_t time_stat={0};    /* rtk status file time */
 int partial_ar = 1;             /* partial ambiguity resolution flag */
 int bie_ar = 1;                 /* best integer equivariant (BIE) estimator flag */
+
+/* iono-free (IFLC) WL/NL AR thresholds (options pos2-iflc*) */
+int    iflc_wlminn   =10;       /* min MW samples per satellite to fix WL */
+double iflc_wlmaxfrac=0.25;     /* max fraction of DD WL mean (cycle) */
+double iflc_wlmaxsig =0.15;     /* max std of DD WL mean (cycle) */
+double iflc_wlminstd =0.2;      /* min std of single MW sample (cycle) */
+int    iflc_nlminfix =4;        /* min DD ambiguities for NL search */
 
 #define BIE_NCAND   20           /* max number of integer candidates used by BIE */
 
@@ -2192,7 +2201,8 @@ static int parnl_iflc(rtk_t *rtk, int n, const int *ix, int *sel, double *lam,
     double *el,*ys,*Qs,*bs,s[2],thres;
     int i,j,k,m,t,mmin,na=rtk->na,*ord,*idx,stat=0;
     
-    mmin=NL_MINFIX; /* opt->minfix is the hold count, not a satellite count */
+    /* opt->minfix is the hold count, not a satellite count */
+    mmin=iflc_nlminfix<2?2:iflc_nlminfix;
     if (n-1<mmin) return 0;
     
     thres=opt->thresar[0]*1.5;
@@ -2247,8 +2257,10 @@ static int parnl_iflc(rtk_t *rtk, int n, const int *ix, int *sel, double *lam,
 * the iono-free (IF) phase-bias state of a DD pair (m) is decomposed as
 *   A_IF = lam_NL*N1 + lam_NL*f2/(f1-f2)*N_WL,  lam_NL=c/(f1+f2)
 * 1) N_WL: fixed by rounding the DD Melbourne-Wubbena wide-lane average
+*          (thresholds: options pos2-iflcwlminn/wlmaxfrac/wlmaxsig/wlminstd)
 * 2) N1  : narrow-lane float N1=A_IF/lam_NL-f2/(f1-f2)*N_WL, searched by
 *          LAMBDA with Q(N1)=Q(A_IF)/lam_NL^2 and validated by ratio-test
+*          (min number of ambiguities: option pos2-iflcnlminfix)
 * 3) fixed A_IF=lam_NL*(N1+f2/(f1-f2)*N_WL) is used for the conditional
 *    update of the float states and restored into xa
 * if the ratio-test fails and partial AR is enabled, lower-elevation NL
@@ -2261,6 +2273,7 @@ static int resamb_iflc(rtk_t *rtk, double *bias, double *xa)
     ssat_t *si,*sj;
     double *y,*yb,*DP,*Qb,*Qn,*Qab,*QQ,*db,*b,*lam,*cw,*nw,s[2],f1,f2,dw,sw;
     int i,j,k,n,nb,info,nx=rtk->nx,na=rtk->na,*ix,*sel;
+    int minn=iflc_wlminn<2?2:iflc_wlminn,nlmin=iflc_nlminfix<2?2:iflc_nlminfix;
     
     trace(3,"resamb_iflc: nx=%d\n",nx);
     
@@ -2277,14 +2290,14 @@ static int resamb_iflc(rtk_t *rtk, double *bias, double *xa)
         si=rtk->ssat+(ix[k*2  ]-na)%MAXSAT;
         sj=rtk->ssat+(ix[k*2+1]-na)%MAXSAT;
         sj->fix[0]=1;
-        if (si->sys==SYS_GLO||si->wln<WL_MINN||sj->wln<WL_MINN) continue;
+        if (si->sys==SYS_GLO||si->wln<minn||sj->wln<minn) continue;
         f1=si->wlf[0]; f2=si->wlf[1];
         if (f1<=f2||sj->wlf[0]!=f1||sj->wlf[1]!=f2) continue;
         
         dw=si->wlm-sj->wlm; /* DD wide-lane: ref - target as y=x[ref]-x[tgt] */
-        sw=sqrt(MAXV(si->wlv/(si->wln-1),SQR(WL_MINSTD))/si->wln+
-                MAXV(sj->wlv/(sj->wln-1),SQR(WL_MINSTD))/sj->wln);
-        if (fabs(dw-ROUND(dw))>WL_MAXFRAC||sw>WL_MAXSIG) {
+        sw=sqrt(MAXV(si->wlv/(si->wln-1),SQR(iflc_wlminstd))/si->wln+
+                MAXV(sj->wlv/(sj->wln-1),SQR(iflc_wlminstd))/sj->wln);
+        if (fabs(dw-ROUND(dw))>iflc_wlmaxfrac||sw>iflc_wlmaxsig) {
             trace(3,"resamb_iflc: WL not fixed sat=%d-%d dw=%.3f sw=%.3f\n",
                   (ix[k*2]-na)%MAXSAT+1,(ix[k*2+1]-na)%MAXSAT+1,dw,sw);
             continue;
@@ -2298,7 +2311,7 @@ static int resamb_iflc(rtk_t *rtk, double *bias, double *xa)
     /* reference satellites keep fix=2 only if any target in their group */
     for (k=0;k<nb;k++) rtk->ssat[(ix[k*2]-na)%MAXSAT].fix[0]=1;
     
-    if (n<NL_MINFIX) {
+    if (n<nlmin) {
         trace(3,"resamb_iflc: too few WL fixed (n=%d nb=%d)\n",n,nb);
         free(ix); free(sel); free(lam); free(cw); free(nw);
         return 0;

@@ -27,6 +27,9 @@
 *           2020/11/30  1.12 change options pos1-frequency, pos1-ionoopt,
 *                             pos1-tropopt, pos1-sateph, pos1-navsys,
 *                             pos2-gloarmode,
+*           2026/12/18  1.13 add options pos2-iflcwlminn, pos2-iflcwlmaxfrac,
+*                             pos2-iflcwlmaxsig, pos2-iflcwlminstd,
+*                             pos2-iflcnlminfix (IFLC WL/NL AR thresholds)
 *-----------------------------------------------------------------------------*/
 #include "rtklib.h"
 
@@ -41,6 +44,8 @@ static char exsats_[1024];
 static char snrmask_[NFREQ][1024];
 extern int partial_ar;
 extern int bie_ar;
+extern int    iflc_wlminn,iflc_nlminfix;
+extern double iflc_wlmaxfrac,iflc_wlmaxsig,iflc_wlminstd;
 
 /* system options table ------------------------------------------------------*/
 #define SWTOPT  "0:off,1:on"
@@ -94,6 +99,11 @@ EXPORT opt_t sysopts[]={
     {"pos2-bdsarmode",  3,  (void *)&prcopt_.bdsmodear,  SWTOPT },
     {"pos2-partialar",  3,  (void *)&partial_ar,         SWTOPT },
     {"pos2-bie",        3,  (void *)&bie_ar,             SWTOPT },
+    {"pos2-iflcwlminn", 0,  (void *)&iflc_wlminn,        ""     },
+    {"pos2-iflcwlmaxfrac",1,(void *)&iflc_wlmaxfrac,     "cyc"  },
+    {"pos2-iflcwlmaxsig",1, (void *)&iflc_wlmaxsig,      "cyc"  },
+    {"pos2-iflcwlminstd",1, (void *)&iflc_wlminstd,      "cyc"  },
+    {"pos2-iflcnlminfix",0, (void *)&iflc_nlminfix,      ""     },
     {"pos2-arthres",    1,  (void *)&prcopt_.thresar[0], ""     },
     {"pos2-arthres1",   1,  (void *)&prcopt_.thresar[1], ""     },
     {"pos2-arthres2",   1,  (void *)&prcopt_.thresar[2], ""     },
