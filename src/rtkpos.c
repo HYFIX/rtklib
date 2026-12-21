@@ -56,6 +56,11 @@
 *           2026/12/20 1.18 partial AR min subset size by option pos2-parminamb
 *                           instead of opt->minfix (hold count), no subset
 *                           below the minimum
+*                           BIE: fall through to ILS/partial AR if ratio-test
+*                           fails, hold best integer candidate (fix-and-hold
+*                           works with BIE on)
+*                           IFLC AR: re-pair DD with reference of converged WL,
+*                           restart MW average if frequency pair changes
 *-----------------------------------------------------------------------------*/
 #include <stdarg.h>
 #include "rtklib.h"
@@ -783,7 +788,7 @@ static void detslp_dop(rtk_t *rtk, const obsd_t *obs, int i, int rcv,
 static void udbias(rtk_t *rtk, double tt, const obsd_t *obs, const int *sat,
                    const int *iu, const int *ir, int ns, const nav_t *nav)
 {
-    double cp,pr,cp1,cp2,pr1,pr2,*bias,*mw,offset,freqi,freq1,freq2,C1,C2;
+    double cp,pr,cp1,cp2,pr1,pr2,*bias,*mw,*mwf,offset,freqi,freq1,freq2,C1,C2;
     int i,j,k,slip,reset,nf=NF(&rtk->opt);
     int pnf=rtk->opt.nf; /* frequency plan for selfreqidx (2 in IFLC) */
     
@@ -840,7 +845,7 @@ static void udbias(rtk_t *rtk, double tt, const obsd_t *obs, const int *sat,
             rtk->x[j]=0.0;
             rtk->ssat[sat[i]-1].lock[k]=-rtk->opt.minlock;
         }
-        bias=zeros(ns,1); mw=zeros(ns,1);
+        bias=zeros(ns,1); mw=zeros(ns,1); mwf=zeros(ns,2);
         
         /* estimate approximate phase-bias by phase - code */
         for (i=j=0,offset=0.0;i<ns;i++) {
@@ -881,8 +886,7 @@ static void udbias(rtk_t *rtk, double tt, const obsd_t *obs, const int *sat,
                     mw[i]=cp1-cp2-(freq1*pr1+freq2*pr2)/(freq1+freq2)*
                           (freq1-freq2)/CLIGHT;
                     if (mw[i]==0.0) mw[i]=1E-9;
-                    rtk->ssat[sat[i]-1].wlf[0]=freq1;
-                    rtk->ssat[sat[i]-1].wlf[1]=freq2;
+                    mwf[i*2]=freq1; mwf[i*2+1]=freq2;
                 }
             }
             if (rtk->x[IB(sat[i],k,&rtk->opt)]!=0.0) {
@@ -910,12 +914,20 @@ static void udbias(rtk_t *rtk, double tt, const obsd_t *obs, const int *sat,
             ssat_t *ss=rtk->ssat+sat[i]-1;
             double d;
             if (mw[i]==0.0||rtk->x[IB(sat[i],k,&rtk->opt)]==0.0) continue;
+            
+            /* signal/frequency pair changed: restart average (no mixing of
+               wide-lane wavelengths) */
+            if (ss->wln>0&&(ss->wlf[0]!=mwf[i*2]||ss->wlf[1]!=mwf[i*2+1])) {
+                trace(3,"udbias : MW wide-lane freq changed sat=%d\n",sat[i]);
+                ss->wln=0; ss->wlm=ss->wlv=0.0;
+            }
+            ss->wlf[0]=mwf[i*2]; ss->wlf[1]=mwf[i*2+1];
             d=mw[i]-ss->wlm;
             ss->wln++;
             ss->wlm+=d/ss->wln;
             ss->wlv+=d*(mw[i]-ss->wlm);
         }
-        free(bias); free(mw);
+        free(bias); free(mw); free(mwf);
     }
 }
 /* temporal update of states --------------------------------------------------*/
@@ -2287,6 +2299,31 @@ static int resamb_iflc(rtk_t *rtk, double *bias, double *xa)
     }
     sel=imat(nb,1); lam=mat(nb,1); cw=mat(nb,1); nw=mat(nb,1);
     
+    /* re-pair DD: ddidx() selects the reference without the WL state, so
+       per reference group choose the highest-elevation member with a
+       converged MW average as reference (a slipped reference would block
+       the WL fix of the whole system) */
+    for (k=0;k<nb;) {
+        int ref=ix[k*2],g,g1,nm=0,best=-1,mem[MAXSAT+1];
+        double el,elb=-1.0;
+        for (g1=k;g1<nb&&ix[g1*2]==ref;g1++) ;
+        mem[nm++]=ref;
+        for (g=k;g<g1&&nm<=MAXSAT;g++) mem[nm++]=ix[g*2+1];
+        for (g=0;g<nm;g++) {
+            si=rtk->ssat+(mem[g]-na)%MAXSAT;
+            if (si->wln<minn||si->wlf[0]<=0.0) continue;
+            if ((el=si->azel[1])>elb) {elb=el; best=mem[g];}
+        }
+        if (best>=0&&best!=ref) {
+            trace(3,"resamb_iflc: reference changed sat=%d->%d\n",
+                  (ref-na)%MAXSAT+1,(best-na)%MAXSAT+1);
+            for (g=0,i=k;g<nm&&i<g1;g++) {
+                if (mem[g]==best) continue;
+                ix[i*2]=best; ix[i*2+1]=mem[g]; i++;
+            }
+        }
+        k=g1;
+    }
     /* select DD pairs with fixed wide-lane */
     for (k=n=0;k<nb;k++) {
         si=rtk->ssat+(ix[k*2  ]-na)%MAXSAT;
@@ -2398,7 +2435,10 @@ static int resamb_iflc(rtk_t *rtk, double *bias, double *xa)
     return n;
 }
 /* resolve integer ambiguity by LAMBDA ---------------------------------------*/
-static int resamb_LAMBDA(rtk_t *rtk, double *bias, double *xa)
+/* xh: ambiguities for fix-and-hold, used if *hold==2 (BIE: best integer
+   candidate instead of the non-integer BIE average); *hold==1: hold xa */
+static int resamb_LAMBDA(rtk_t *rtk, double *bias, double *xa, double *xh,
+                         int *hold)
 {
     prcopt_t *opt=&rtk->opt;
     int i,j,nb,info,nx=rtk->nx,na=rtk->na;
@@ -2453,7 +2493,7 @@ static int resamb_LAMBDA(rtk_t *rtk, double *bias, double *xa)
     if (bie_ar) {
         int m=nb+1<BIE_NCAND?nb+1:BIE_NCAND;
         double *bm,*sm,*w,*bias_bie,smin,wsum;
-        int info_bie;
+        int info_bie,fallthru=0;
 
         if (m<2) m=2;
         bm=mat(nb,m); sm=mat(m,1); w=mat(m,1); bias_bie=mat(nb,1);
@@ -2474,7 +2514,9 @@ static int resamb_LAMBDA(rtk_t *rtk, double *bias, double *xa)
             if (sm[0]>0.0&&sm[1]/sm[0]<opt->thresar[0]) {
                 trace(3,"resamb_LAMBDA(BIE): validation failed ratio=%.2f\n",
                       rtk->sol.ratio);
-                nb=0;
+                
+                /* fall through to ILS search with partial AR */
+                if (partial_ar) fallthru=1; else nb=0;
             }
             else {
                 printf("BIE AR: count=%d, ncand=%d, ratio=%.2f - APPLIED\n",
@@ -2500,6 +2542,10 @@ static int resamb_LAMBDA(rtk_t *rtk, double *bias, double *xa)
                           nb,m,rtk->sol.ratio);
 
                     restamb(rtk,bias,nb,xa);
+                    
+                    /* hold: best integer candidate (validated by ratio-test) */
+                    restamb(rtk,bm,nb,xh);
+                    *hold=2;
                 }
                 else nb=0;
             }
@@ -2510,9 +2556,12 @@ static int resamb_LAMBDA(rtk_t *rtk, double *bias, double *xa)
         }
         free(bm); free(sm); free(w); free(bias_bie);
 
-        free(ix);
-        free(y); free(DP); free(b); free(db); free(Qb); free(Qab); free(QQ);
-        return nb;
+        if (!fallthru) {
+            free(ix);
+            free(y); free(DP); free(b); free(db); free(Qb); free(Qab); free(QQ);
+            return nb;
+        }
+        trace(3,"resamb_LAMBDA: BIE validation failed, trying ILS/partial AR\n");
     }
     /* LAMBDA/MLAMBDA ILS (integer least-square) estimation */
     if (!(info=lambda(nb,2,y,Qb,b,s))) {
@@ -2742,8 +2791,8 @@ static int relpos(rtk_t *rtk, const obsd_t *obs, int nu, int nr,
 {
     prcopt_t *opt=&rtk->opt;
     gtime_t time=obs[0].time;
-    double *rs,*dts,*var,*y,*e,*azel,*freq,*v,*H,*R,*xp,*Pp,*xa,*bias,dt;
-    int i,j,f,n=nu+nr,ns,ny,nv,sat[MAXSAT],iu[MAXSAT],ir[MAXSAT],niter;
+    double *rs,*dts,*var,*y,*e,*azel,*freq,*v,*H,*R,*xp,*Pp,*xa,*xh,*bias,dt;
+    int i,j,f,n=nu+nr,ns,ny,nv,sat[MAXSAT],iu[MAXSAT],ir[MAXSAT],niter,hold=1;
     int info,vflg[MAXOBS*NFREQ*2+1],svh[MAXOBS*2];
     int stat=rtk->opt.mode<=PMODE_DGPS?SOLQ_DGPS:SOLQ_FLOAT;
     int nf=opt->ionoopt==IONOOPT_IFLC?1:opt->nf;
@@ -2790,6 +2839,7 @@ static int relpos(rtk_t *rtk, const obsd_t *obs, int nu, int nr,
     trace(4,"x(0)="); tracemat(4,rtk->x,1,NR(opt),13,4);
     
     xp=mat(rtk->nx,1); Pp=zeros(rtk->nx,rtk->nx); xa=mat(rtk->nx,1);
+    xh=mat(rtk->nx,1);
     matcpy(xp,rtk->x,rtk->nx,1);
     
     ny=ns*nf*2+2;
@@ -2848,7 +2898,7 @@ static int relpos(rtk_t *rtk, const obsd_t *obs, int nu, int nr,
         else stat=SOLQ_NONE;
     }
     /* resolve integer ambiguity by LAMBDA */
-    if (stat!=SOLQ_NONE&&resamb_LAMBDA(rtk,bias,xa)>1) {
+    if (stat!=SOLQ_NONE&&resamb_LAMBDA(rtk,bias,xa,xh,&hold)>1) {
         
         if (zdres(0,obs,nu,rs,dts,var,svh,nav,xa,opt,0,y,e,azel,freq)) {
             
@@ -2860,12 +2910,11 @@ static int relpos(rtk_t *rtk, const obsd_t *obs, int nu, int nr,
             if (valpos(rtk,v,R,vflg,nv,4.0)) {
                 
                 /* hold integer ambiguity */
-                /* BIE ambiguities are non-integer averages: never hold them
-                   (IFLC WL/NL fixed ambiguities are integer-consistent) */
+                /* hold integer ambiguities (BIE: best integer candidate,
+                   not the non-integer BIE average) */
                 if (++rtk->nfix>=rtk->opt.minfix&&
-                    rtk->opt.modear==ARMODE_FIXHOLD&&
-                    (!bie_ar||rtk->opt.ionoopt==IONOOPT_IFLC)) {
-                    holdamb(rtk,xa);
+                    rtk->opt.modear==ARMODE_FIXHOLD&&hold) {
+                    holdamb(rtk,hold==2?xh:xa);
                 }
                 stat=SOLQ_FIX;
             }
@@ -2928,7 +2977,7 @@ static int relpos(rtk_t *rtk, const obsd_t *obs, int nu, int nr,
         if (rtk->ssat[i].slip[j]&1) rtk->ssat[i].slipc[j]++;
     }
     free(rs); free(dts); free(var); free(y); free(e); free(azel); free(freq);
-    free(xp); free(Pp);  free(xa);  free(v); free(H); free(R); free(bias);
+    free(xp); free(Pp);  free(xa); free(xh); free(v); free(H); free(R); free(bias);
     
     if (stat!=SOLQ_NONE) rtk->sol.stat=stat;
     
