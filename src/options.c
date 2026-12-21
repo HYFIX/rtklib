@@ -30,6 +30,7 @@
 *           2026/12/18  1.13 add options pos2-iflcwlminn, pos2-iflcwlmaxfrac,
 *                             pos2-iflcwlmaxsig, pos2-iflcwlminstd,
 *                             pos2-iflcnlminfix (IFLC WL/NL AR thresholds)
+*           2026/12/20  1.14 add option pos2-parminamb (min partial AR subset)
 *-----------------------------------------------------------------------------*/
 #include "rtklib.h"
 
@@ -43,6 +44,7 @@ static double antpos_[2][3];
 static char exsats_[1024];
 static char snrmask_[NFREQ][1024];
 extern int partial_ar;
+extern int par_minamb;
 extern int bie_ar;
 extern int    iflc_wlminn,iflc_nlminfix;
 extern double iflc_wlmaxfrac,iflc_wlmaxsig,iflc_wlminstd;
@@ -98,6 +100,7 @@ EXPORT opt_t sysopts[]={
     {"pos2-gloarmode",  3,  (void *)&prcopt_.glomodear,  GAROPT },
     {"pos2-bdsarmode",  3,  (void *)&prcopt_.bdsmodear,  SWTOPT },
     {"pos2-partialar",  3,  (void *)&partial_ar,         SWTOPT },
+    {"pos2-parminamb",  0,  (void *)&par_minamb,         ""     },
     {"pos2-bie",        3,  (void *)&bie_ar,             SWTOPT },
     {"pos2-iflcwlminn", 0,  (void *)&iflc_wlminn,        ""     },
     {"pos2-iflcwlmaxfrac",1,(void *)&iflc_wlmaxfrac,     "cyc"  },

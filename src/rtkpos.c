@@ -53,6 +53,9 @@
 *                           add IFLC WL/NL AR threshold options
 *                           (pos2-iflcwlminn,-iflcwlmaxfrac,-iflcwlmaxsig,
 *                            -iflcwlminstd,-iflcnlminfix)
+*           2026/12/20 1.18 partial AR min subset size by option pos2-parminamb
+*                           instead of opt->minfix (hold count), no subset
+*                           below the minimum
 *-----------------------------------------------------------------------------*/
 #include <stdarg.h>
 #include "rtklib.h"
@@ -103,6 +106,7 @@ static FILE *fp_stat=NULL;       /* rtk status file pointer */
 static char file_stat[1024]="";  /* rtk status file original path */
 static gtime_t time_stat={0};    /* rtk status file time */
 int partial_ar = 1;             /* partial ambiguity resolution flag */
+int par_minamb = 4;             /* partial AR: min DD ambiguities of subset */
 int bie_ar = 1;                 /* best integer equivariant (BIE) estimator flag */
 
 /* iono-free (IFLC) WL/NL AR thresholds (options pos2-iflc*) */
@@ -1485,7 +1489,6 @@ static void mark_fix_from_H(rtk_t *rtk, const double *H, int n_c, int nx, int va
 /* solve integer ambiguity constraint update --------------------------------*/
 static int solve_lambda_constraint(rtk_t *rtk, const char *name, int nx, int n_c, const double *H, double *x, double *P, double threshold)
 {
-    prcopt_t *opt=&rtk->opt;
     double *y;
     double *Qc;
     double *b;
@@ -1592,8 +1595,8 @@ static int solve_lambda_constraint(rtk_t *rtk, const char *name, int nx, int n_c
                 }
             }
             
-            int min_k = opt->minfix > 4 ? opt->minfix : 4;
-            if (min_k > n_c - 1) min_k = n_c - 1;
+            /* min subset size (opt->minfix is the hold count, not a size) */
+            int min_k = par_minamb < 2 ? 2 : par_minamb;
             
             for (k=n_c-1; k>=min_k; k--) {
                 double *H_sub = zeros(k, nx);
@@ -1691,7 +1694,6 @@ static int solve_lambda_constraint(rtk_t *rtk, const char *name, int nx, int n_c
 /* solve integer ambiguity constraint update for NL (Narrow Lane) -----------*/
 static int solve_lambda_constraint_NL(rtk_t *rtk, int nx, int n_c, const double *H, double *x, double *P, double threshold, double *bias, double *s)
 {
-    prcopt_t *opt=&rtk->opt;
     double *y;
     double *Qc;
     double *b;
@@ -1799,8 +1801,8 @@ static int solve_lambda_constraint_NL(rtk_t *rtk, int nx, int n_c, const double 
                 }
             }
             
-            int min_k = opt->minfix > 4 ? opt->minfix : 4;
-            if (min_k > n_c - 1) min_k = n_c - 1;
+            /* min subset size (opt->minfix is the hold count, not a size) */
+            int min_k = par_minamb < 2 ? 2 : par_minamb;
             
             for (k=n_c-1; k>=min_k; k--) {
                 double *H_sub = zeros(k, nx);
@@ -2577,8 +2579,8 @@ static int resamb_LAMBDA(rtk_t *rtk, double *bias, double *xa)
                     }
                 }
                 
-                int min_k = opt->minfix > 4 ? opt->minfix : 4;
-                if (min_k > nb - 1) min_k = nb - 1;
+                /* min subset size (opt->minfix is the hold count, not a size) */
+                int min_k = par_minamb < 2 ? 2 : par_minamb;
                 
                 for (k=nb-1; k>=min_k; k--) {
                     double *y_sub = mat(k, 1);
