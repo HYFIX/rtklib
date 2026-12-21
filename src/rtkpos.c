@@ -61,6 +61,8 @@
 *                           works with BIE on)
 *                           IFLC AR: re-pair DD with reference of converged WL,
 *                           restart MW average if frequency pair changes
+*                           fix H layout (nx x n_c) in matmul of multistep
+*                           (WL-NL/TCAR) constraint solvers
 *-----------------------------------------------------------------------------*/
 #include <stdarg.h>
 #include "rtklib.h"
@@ -1530,13 +1532,13 @@ static int solve_lambda_constraint(rtk_t *rtk, const char *name, int nx, int n_c
     KHP=mat(nx,nx);
     
     /* y = H * x */
-    matmul("NN",n_c,1,nx,1.0,H,x,0.0,y);
+    matmul("TN",n_c, 1,nx, 1.0,H,x,0.0,y);
     
     /* PH_T = P * H^T */
-    matmul("NT",nx,n_c,nx,1.0,P,H,0.0,PH_T);
+    matmul("NN",nx,n_c,nx, 1.0,P,H,0.0,PH_T);
     
     /* Qc = H * PH_T */
-    matmul("NN",n_c,n_c,nx,1.0,H,PH_T,0.0,Qc);
+    matmul("TN",n_c,n_c,nx, 1.0,H,PH_T,0.0,Qc);
     
     /* regularize Qc to ensure positive-definiteness and prevent LD factorization error */
     for (i=0;i<n_c;i++) {
@@ -1565,7 +1567,7 @@ static int solve_lambda_constraint(rtk_t *rtk, const char *name, int nx, int n_c
                     x[i]-=dx[i];
                 }
                 /* HP = H * P */
-                matmul("NN",n_c,nx,nx,1.0,H,P,0.0,HP);
+                matmul("TN",n_c,nx,nx, 1.0,H,P,0.0,HP);
                 /* KHP = K * HP */
                 matmul("NN",nx,nx,n_c,1.0,K,HP,0.0,KHP);
                 /* update covariance: P = P - KHP */
@@ -1640,9 +1642,9 @@ static int solve_lambda_constraint(rtk_t *rtk, const char *name, int nx, int n_c
                     memcpy(H_sub + r*nx, H + sub_idx[r]*nx, sizeof(double)*nx);
                 }
                 
-                matmul("NN", k, 1, nx, 1.0, H_sub, x, 0.0, y_sub);
-                matmul("NT", nx, k, nx, 1.0, P, H_sub, 0.0, PH_T_sub);
-                matmul("NN", k, k, nx, 1.0, H_sub, PH_T_sub, 0.0, Q_sub);
+                matmul("TN", k,  1, nx,  1.0, H_sub, x, 0.0, y_sub);
+                matmul("NN", nx, k, nx,  1.0, P, H_sub, 0.0, PH_T_sub);
+                matmul("TN", k, k, nx,  1.0, H_sub, PH_T_sub, 0.0, Q_sub);
                 
                 for (r=0; r<k; r++) Q_sub[r+r*k] += 1e-4;
                 
@@ -1661,7 +1663,7 @@ static int solve_lambda_constraint(rtk_t *rtk, const char *name, int nx, int n_c
                             matmul("NN", nx, 1, k, 1.0, K_sub, dy_sub, 0.0, dx_sub);
                             for (r=0; r<nx; r++) x[r] -= dx_sub[r];
                             
-                            matmul("NN", k, nx, nx, 1.0, H_sub, P, 0.0, HP_sub);
+                            matmul("TN", k, nx, nx,  1.0, H_sub, P, 0.0, HP_sub);
                             matmul("NN", nx, nx, k, 1.0, K_sub, HP_sub, 0.0, KHP_sub);
                             for (r=0; r<nx*nx; r++) P[r] -= KHP_sub[r];
                             /* force symmetry and positive-definiteness of P */
@@ -1734,13 +1736,13 @@ static int solve_lambda_constraint_NL(rtk_t *rtk, int nx, int n_c, const double 
     KHP=mat(nx,nx);
     
     /* y = H * x */
-    matmul("NN",n_c,1,nx,1.0,H,x,0.0,y);
+    matmul("TN",n_c, 1,nx, 1.0,H,x,0.0,y);
     
     /* PH_T = P * H^T */
-    matmul("NT",nx,n_c,nx,1.0,P,H,0.0,PH_T);
+    matmul("NN",nx,n_c,nx, 1.0,P,H,0.0,PH_T);
     
     /* Qc = H * PH_T */
-    matmul("NN",n_c,n_c,nx,1.0,H,PH_T,0.0,Qc);
+    matmul("TN",n_c,n_c,nx, 1.0,H,PH_T,0.0,Qc);
     
     /* regularize Qc to ensure positive-definiteness and prevent LD factorization error */
     for (i=0;i<n_c;i++) {
@@ -1769,7 +1771,7 @@ static int solve_lambda_constraint_NL(rtk_t *rtk, int nx, int n_c, const double 
                     x[i]-=dx[i];
                 }
                 /* HP = H * P */
-                matmul("NN",n_c,nx,nx,1.0,H,P,0.0,HP);
+                matmul("TN",n_c,nx,nx, 1.0,H,P,0.0,HP);
                 /* KHP = K * HP */
                 matmul("NN",nx,nx,n_c,1.0,K,HP,0.0,KHP);
                 /* update covariance: P = P - KHP */
@@ -1846,9 +1848,9 @@ static int solve_lambda_constraint_NL(rtk_t *rtk, int nx, int n_c, const double 
                     memcpy(H_sub + r*nx, H + sub_idx[r]*nx, sizeof(double)*nx);
                 }
                 
-                matmul("NN", k, 1, nx, 1.0, H_sub, x, 0.0, y_sub);
-                matmul("NT", nx, k, nx, 1.0, P, H_sub, 0.0, PH_T_sub);
-                matmul("NN", k, k, nx, 1.0, H_sub, PH_T_sub, 0.0, Q_sub);
+                matmul("TN", k,  1, nx,  1.0, H_sub, x, 0.0, y_sub);
+                matmul("NN", nx, k, nx,  1.0, P, H_sub, 0.0, PH_T_sub);
+                matmul("TN", k, k, nx,  1.0, H_sub, PH_T_sub, 0.0, Q_sub);
                 
                 for (r=0; r<k; r++) Q_sub[r+r*k] += 1e-4;
                 
@@ -1871,7 +1873,7 @@ static int solve_lambda_constraint_NL(rtk_t *rtk, int nx, int n_c, const double 
                             matmul("NN", nx, 1, k, 1.0, K_sub, dy_sub, 0.0, dx_sub);
                             for (r=0; r<nx; r++) x[r] -= dx_sub[r];
                             
-                            matmul("NN", k, nx, nx, 1.0, H_sub, P, 0.0, HP_sub);
+                            matmul("TN", k, nx, nx,  1.0, H_sub, P, 0.0, HP_sub);
                             matmul("NN", nx, nx, k, 1.0, K_sub, HP_sub, 0.0, KHP_sub);
                             for (r=0; r<nx*nx; r++) P[r] -= KHP_sub[r];
                             /* force symmetry and positive-definiteness of P */
