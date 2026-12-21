@@ -1135,6 +1135,10 @@ typedef struct {        /* satellite status type */
                            for RTK iono-free WL/NL AR */
     int wln;            /* number of SD MW wide-lane samples */
     double wlf[2];      /* frequencies of SD MW wide-lane (Hz) */
+    gtime_t wlt0;       /* time of first SD MW wide-lane sample of arc */
+    double nlafix;      /* last fixed DD IF ambiguity to reference (m) */
+    int nlref;          /* reference satellite of nlafix (0: none) */
+    int nlcnt;          /* consecutive epochs with the same fixed nlafix */
     gtime_t pt[2][NFREQ]; /* previous carrier-phase time */
     double ph[2][NFREQ]; /* previous carrier-phase observable (cycle) */
 } ssat_t;

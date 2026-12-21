@@ -31,6 +31,9 @@
 *                             pos2-iflcwlmaxsig, pos2-iflcwlminstd,
 *                             pos2-iflcnlminfix (IFLC WL/NL AR thresholds)
 *           2026/12/20  1.14 add option pos2-parminamb (min partial AR subset)
+*           2026/12/20  1.15 add options pos2-iflcwltau, pos2-iflcwlmint,
+*                            pos2-iflcnlconfirm, pos2-iflcnlqfact,
+*                            pos2-iflcnlpsucc
 *-----------------------------------------------------------------------------*/
 #include "rtklib.h"
 
@@ -48,6 +51,9 @@ extern int par_minamb;
 extern int bie_ar;
 extern int    iflc_wlminn,iflc_nlminfix;
 extern double iflc_wlmaxfrac,iflc_wlmaxsig,iflc_wlminstd;
+extern double iflc_wltau,iflc_wlmint;
+extern int    iflc_nlconfirm;
+extern double iflc_nlqfact,iflc_nlpsucc;
 
 /* system options table ------------------------------------------------------*/
 #define SWTOPT  "0:off,1:on"
@@ -107,6 +113,11 @@ EXPORT opt_t sysopts[]={
     {"pos2-iflcwlmaxsig",1, (void *)&iflc_wlmaxsig,      "cyc"  },
     {"pos2-iflcwlminstd",1, (void *)&iflc_wlminstd,      "cyc"  },
     {"pos2-iflcnlminfix",0, (void *)&iflc_nlminfix,      ""     },
+    {"pos2-iflcwltau",  1,  (void *)&iflc_wltau,         "s"    },
+    {"pos2-iflcwlmint", 1,  (void *)&iflc_wlmint,        "s"    },
+    {"pos2-iflcnlconfirm",0,(void *)&iflc_nlconfirm,     ""     },
+    {"pos2-iflcnlqfact",1,  (void *)&iflc_nlqfact,       ""     },
+    {"pos2-iflcnlpsucc",1,  (void *)&iflc_nlpsucc,       ""     },
     {"pos2-arthres",    1,  (void *)&prcopt_.thresar[0], ""     },
     {"pos2-arthres1",   1,  (void *)&prcopt_.thresar[1], ""     },
     {"pos2-arthres2",   1,  (void *)&prcopt_.thresar[2], ""     },

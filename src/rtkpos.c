@@ -63,6 +63,13 @@
 *                           restart MW average if frequency pair changes
 *                           fix H layout (nx x n_c) in matmul of multistep
 *                           (WL-NL/TCAR) constraint solvers
+*           2026/12/20 1.19 IFLC AR: WL std with effective samples of correlated
+*                           MW (pos2-iflcwltau), min MW arc (pos2-iflcwlmint),
+*                           NL fix confirmation over epochs (pos2-iflcnlconfirm)
+*                           IFLC measurement variance by exact LC noise factor
+*                           per system/frequency pair
+*                           IFLC NL bootstrapped success-rate test with inflated
+*                           covariance (pos2-iflcnlqfact, pos2-iflcnlpsucc)
 *-----------------------------------------------------------------------------*/
 #include <stdarg.h>
 #include "rtklib.h"
@@ -122,6 +129,11 @@ double iflc_wlmaxfrac=0.25;     /* max fraction of DD WL mean (cycle) */
 double iflc_wlmaxsig =0.15;     /* max std of DD WL mean (cycle) */
 double iflc_wlminstd =0.2;      /* min std of single MW sample (cycle) */
 int    iflc_nlminfix =4;        /* min DD ambiguities for NL search */
+double iflc_wltau    =60.0;     /* correlation time of MW samples (s) */
+double iflc_wlmint   =300.0;    /* min MW arc length to fix WL (s) */
+int    iflc_nlconfirm=3;        /* consecutive epochs to confirm NL fix */
+double iflc_nlqfact  =3.0;      /* NL float std inflation for success rate */
+double iflc_nlpsucc  =0.999;    /* min bootstrapped NL success rate */
 
 #define BIE_NCAND   20           /* max number of integer candidates used by BIE */
 
@@ -467,6 +479,22 @@ static double gfobs(const obsd_t *obs, int i, int j, int nf, int k,
     return L1*CLIGHT/freq1-L2*CLIGHT/freq2;
 }
 /* single-differenced measurement error variance -----------------------------*/
+/* noise variance factor of iono-free LC: (f1^4+f2^4)/(f1^2-f2^2)^2 ---------
+* frequency pairs follow the IFLC slot plan of selfreqidx() (slots 0 and 1) */
+static double iffact(int sys, const prcopt_t *opt)
+{
+    double f1=FREQ1,f2=FREQ2;
+    int alt=opt->nf==2&&opt->freqopt==1; /* alternate plan: L1/L5 */
+    
+    switch (sys) {
+        case SYS_GLO: f1=FREQ1_GLO; f2=FREQ2_GLO; break;
+        case SYS_GAL: f2=alt?FREQ5:FREQ7; break;
+        case SYS_CMP: f1=alt?FREQ1:FREQ1_CMP; f2=alt?FREQ5:FREQ3_CMP; break;
+        case SYS_IRN: f1=FREQ5; f2=FREQ9; break;
+        default:      f2=alt?FREQ5:FREQ2; break; /* GPS/QZS/SBS */
+    }
+    return (SQR(SQR(f1))+SQR(SQR(f2)))/SQR(SQR(f1)-SQR(f2));
+}
 static double varerr(int sat, int sys, double el, double bl, double dt, int f,
                      const prcopt_t *opt)
 {
@@ -480,7 +508,13 @@ static double varerr(int sat, int sys, double el, double bl, double dt, int f,
     a=fact*opt->err[1];
     b=fact*opt->err[2];
     
-    return 2.0*(opt->ionoopt==IONOOPT_IFLC?3.0:1.0)*(a*a+b*b/sinel/sinel+c*c)+d*d;
+    /* iono-free: amplification of measurement noise by the LC (the baseline
+       length term c is not amplified) */
+    if (opt->ionoopt==IONOOPT_IFLC) {
+        double k=iffact(sys,opt);
+        return 2.0*(k*(a*a+b*b/sinel/sinel)+c*c)+d*d;
+    }
+    return 2.0*(a*a+b*b/sinel/sinel+c*c)+d*d;
 }
 /* baseline length -----------------------------------------------------------*/
 static double baseline(const double *ru, const double *rb, double *dr)
@@ -924,6 +958,7 @@ static void udbias(rtk_t *rtk, double tt, const obsd_t *obs, const int *sat,
                 ss->wln=0; ss->wlm=ss->wlv=0.0;
             }
             ss->wlf[0]=mwf[i*2]; ss->wlf[1]=mwf[i*2+1];
+            if (ss->wln==0) ss->wlt0=obs[iu[i]].time; /* start of MW arc */
             d=mw[i]-ss->wlm;
             ss->wln++;
             ss->wlm+=d/ss->wln;
@@ -2209,6 +2244,43 @@ static int resamb_multistep(rtk_t *rtk, double *bias, double *xa)
 * cw,nw,y), Qb (n x n) and Qab (na x n) are compacted in place to the subset
 * and b holds the fixed NL ambiguities. return subset size (0: failed)
 *-----------------------------------------------------------------------------*/
+/* bootstrapped success rate of NL ambiguities ------------------------------
+* P=prod(2*Phi(1/(2*sigma_i|I))-1) on the Z-decorrelated covariance inflated by
+* iflc_nlqfact^2 (float covariance of iono-free filter is optimistic: time-
+* correlated code multipath, unmodeled orbit/troposphere errors)
+* args   : int    n     I   number of ambiguities
+*          double *Q    I   covariance of float NL ambiguities (cycle^2)
+* return : success rate (0-1), 1 if iflc_nlpsucc<=0 (disabled)
+*-----------------------------------------------------------------------------*/
+static double nlsucc(int n, const double *Q)
+{
+    double *Z,*ZQ,*Qz,ps=1.0,f2=SQR(iflc_nlqfact<1.0?1.0:iflc_nlqfact),a;
+    int i,j,k;
+    
+    if (iflc_nlpsucc<=0.0) return 1.0;
+    if (n<=0) return 0.0;
+    Z=mat(n,n); ZQ=mat(n,n); Qz=mat(n,n);
+    if (lambda_reduction(n,Q,Z)) {
+        free(Z); free(ZQ); free(Qz);
+        return 0.0;
+    }
+    matmul("TN",n,n,n,1.0,Z,Q,0.0,ZQ);
+    matmul("NN",n,n,n,1.0,ZQ,Z,0.0,Qz);
+    
+    /* sequential conditional variances (in-place LDL', Qz = L*D*L') */
+    for (j=0;j<n&&ps>0.0;j++) {
+        for (k=0;k<j;k++) Qz[j+j*n]-=SQR(Qz[j+k*n])*Qz[k+k*n];
+        if (Qz[j+j*n]<=0.0) {ps=0.0; break;}
+        for (i=j+1;i<n;i++) {
+            a=Qz[i+j*n];
+            for (k=0;k<j;k++) a-=Qz[i+k*n]*Qz[j+k*n]*Qz[k+k*n];
+            Qz[i+j*n]=a/Qz[j+j*n];
+        }
+        ps*=erf(1.0/(2.0*sqrt(2.0*f2*Qz[j+j*n])));
+    }
+    free(Z); free(ZQ); free(Qz);
+    return ps;
+}
 static int parnl_iflc(rtk_t *rtk, int n, const int *ix, int *sel, double *lam,
                       double *cw, double *nw, double *y, double *yb,
                       const double *Qn, double *Qb, double *Qab, double *b)
@@ -2252,6 +2324,7 @@ static int parnl_iflc(rtk_t *rtk, int n, const int *ix, int *sel, double *lam,
               s[0]>0.0?s[1]/s[0]:0.0,thres);
         
         if (s[0]>0.0&&s[1]/s[0]<thres) continue;
+        if (nlsucc(m,Qs)<iflc_nlpsucc) continue;
         
         /* compact arrays to subset (idx ascending: in-place copy is safe) */
         for (i=0;i<m;i++) {
@@ -2269,14 +2342,45 @@ static int parnl_iflc(rtk_t *rtk, int n, const int *ix, int *sel, double *lam,
     free(el); free(ord); free(idx); free(ys); free(Qs); free(bs);
     return stat;
 }
+/* MW wide-lane arc usable for WL fixing (min samples and arc length) --------*/
+static int wlok(const ssat_t *ss, gtime_t t, int minn)
+{
+    return ss->wln>=minn&&ss->wlf[0]>0.0&&
+           timediff(t,ss->wlt0)>=iflc_wlmint;
+}
+/* effective number of independent MW samples (time-correlated samples) ------*/
+static double wlneff(const ssat_t *ss, gtime_t t)
+{
+    double ne=iflc_wltau>0.0?1.0+timediff(t,ss->wlt0)/iflc_wltau:ss->wln;
+    return ne<ss->wln?ne:ss->wln;
+}
+/* compact IFLC per-pair arrays and covariances to subset idx (ascending) ----*/
+static void compact_iflc(int n, int m, const int *idx, int na, int *sel,
+                         double *lam, double *cw, double *nw, double *y,
+                         double *b, double *Qb, double *Qab)
+{
+    int i,j,k;
+    for (i=0;i<m;i++) {
+        k=idx[i];
+        sel[i]=sel[k]; lam[i]=lam[k]; cw[i]=cw[k]; nw[i]=nw[k]; y[i]=y[k];
+        b[i]=b[k];
+    }
+    for (j=0;j<m;j++) for (i=0;i<m;i++) Qb[i+j*m]=Qb[idx[i]+idx[j]*n];
+    for (j=0;j<m;j++) for (i=0;i<na;i++) Qab[i+j*na]=Qab[i+idx[j]*na];
+}
 /* resolve iono-free ambiguity by wide-lane/narrow-lane decomposition ---------
 * the iono-free (IF) phase-bias state of a DD pair (m) is decomposed as
 *   A_IF = lam_NL*N1 + lam_NL*f2/(f1-f2)*N_WL,  lam_NL=c/(f1+f2)
 * 1) N_WL: fixed by rounding the DD Melbourne-Wubbena wide-lane average
-*          (thresholds: options pos2-iflcwlminn/wlmaxfrac/wlmaxsig/wlminstd)
+*          (thresholds: options pos2-iflcwlminn/wlmaxfrac/wlmaxsig/wlminstd;
+*          std of the mean with effective samples 1+arc/pos2-iflcwltau, min
+*          arc length pos2-iflcwlmint)
 * 2) N1  : narrow-lane float N1=A_IF/lam_NL-f2/(f1-f2)*N_WL, searched by
-*          LAMBDA with Q(N1)=Q(A_IF)/lam_NL^2 and validated by ratio-test
-*          (min number of ambiguities: option pos2-iflcnlminfix)
+*          LAMBDA with Q(N1)=Q(A_IF)/lam_NL^2 and validated by ratio-test and
+*          bootstrapped success rate with Q(N1) inflated by pos2-iflcnlqfact^2
+*          (min pos2-iflcnlpsucc); min number of ambiguities: option
+*          pos2-iflcnlminfix; a pair is used after the same fix to the same
+*          reference for pos2-iflcnlconfirm consecutive epochs
 * 3) fixed A_IF=lam_NL*(N1+f2/(f1-f2)*N_WL) is used for the conditional
 *    update of the float states and restored into xa
 * if the ratio-test fails and partial AR is enabled, lower-elevation NL
@@ -2290,8 +2394,16 @@ static int resamb_iflc(rtk_t *rtk, double *bias, double *xa)
     double *y,*yb,*DP,*Qb,*Qn,*Qab,*QQ,*db,*b,*lam,*cw,*nw,s[2],f1,f2,dw,sw;
     int i,j,k,n,nb,info,nx=rtk->nx,na=rtk->na,*ix,*sel;
     int minn=iflc_wlminn<2?2:iflc_wlminn,nlmin=iflc_nlminfix<2?2:iflc_nlminfix;
+    int pc[MAXSAT];
+    gtime_t t=rtk->sol.time;
     
     trace(3,"resamb_iflc: nx=%d\n",nx);
+    
+    /* NL fix confirmation counters: kept only if fixed again this epoch */
+    for (i=0;i<MAXSAT;i++) {
+        pc[i]=rtk->ssat[i].nlcnt;
+        rtk->ssat[i].nlcnt=0;
+    }
     
     ix=imat(nx,2);
     if ((nb=ddidx(rtk,ix))<=0) {
@@ -2313,7 +2425,7 @@ static int resamb_iflc(rtk_t *rtk, double *bias, double *xa)
         for (g=k;g<g1&&nm<=MAXSAT;g++) mem[nm++]=ix[g*2+1];
         for (g=0;g<nm;g++) {
             si=rtk->ssat+(mem[g]-na)%MAXSAT;
-            if (si->wln<minn||si->wlf[0]<=0.0) continue;
+            if (!wlok(si,t,minn)) continue;
             if ((el=si->azel[1])>elb) {elb=el; best=mem[g];}
         }
         if (best>=0&&best!=ref) {
@@ -2331,13 +2443,15 @@ static int resamb_iflc(rtk_t *rtk, double *bias, double *xa)
         si=rtk->ssat+(ix[k*2  ]-na)%MAXSAT;
         sj=rtk->ssat+(ix[k*2+1]-na)%MAXSAT;
         sj->fix[0]=1;
-        if (si->sys==SYS_GLO||si->wln<minn||sj->wln<minn) continue;
+        if (si->sys==SYS_GLO||!wlok(si,t,minn)||!wlok(sj,t,minn)) continue;
         f1=si->wlf[0]; f2=si->wlf[1];
         if (f1<=f2||sj->wlf[0]!=f1||sj->wlf[1]!=f2) continue;
         
         dw=si->wlm-sj->wlm; /* DD wide-lane: ref - target as y=x[ref]-x[tgt] */
-        sw=sqrt(MAXV(si->wlv/(si->wln-1),SQR(iflc_wlminstd))/si->wln+
-                MAXV(sj->wlv/(sj->wln-1),SQR(iflc_wlminstd))/sj->wln);
+        /* std of DD mean with effective (independent) samples: MW samples are
+           time-correlated by code multipath */
+        sw=sqrt(MAXV(si->wlv/(si->wln-1),SQR(iflc_wlminstd))/wlneff(si,t)+
+                MAXV(sj->wlv/(sj->wln-1),SQR(iflc_wlminstd))/wlneff(sj,t));
         if (fabs(dw-ROUND(dw))>iflc_wlmaxfrac||sw>iflc_wlmaxsig) {
             trace(3,"resamb_iflc: WL not fixed sat=%d-%d dw=%.3f sw=%.3f\n",
                   (ix[k*2]-na)%MAXSAT+1,(ix[k*2+1]-na)%MAXSAT+1,dw,sw);
@@ -2391,14 +2505,37 @@ static int resamb_iflc(rtk_t *rtk, double *bias, double *xa)
         rtk->sol.ratio=s[0]>0?(float)(s[1]/s[0]):0.0f;
         if (rtk->sol.ratio>999.9) rtk->sol.ratio=999.9f;
         
-        if (s[0]>0.0&&s[1]/s[0]<opt->thresar[0]) {
+        double ps=nlsucc(n,Qn);
+        if ((s[0]>0.0&&s[1]/s[0]<opt->thresar[0])||ps<iflc_nlpsucc) {
             extern int partial_ar;
-            trace(3,"resamb_iflc: NL validation failed n=%d ratio=%.2f\n",n,
-                  rtk->sol.ratio);
+            trace(3,"resamb_iflc: NL validation failed n=%d ratio=%.2f ps=%.6f\n",
+                  n,rtk->sol.ratio,ps);
             
             /* partial AR: subset of higher-elevation NL ambiguities */
             n=partial_ar?parnl_iflc(rtk,n,ix,sel,lam,cw,nw,y,yb,Qn,Qb,Qab,b):0;
         }
+    }
+    /* NL fix confirmation: use only pairs whose fixed DD IF ambiguity to the
+       same reference is unchanged for iflc_nlconfirm consecutive epochs */
+    if (n>0&&iflc_nlconfirm>1) {
+        int *idx=imat(n,1),m=0,r,tg,cnt;
+        double af;
+        for (i=0;i<n;i++) {
+            r =(ix[sel[i]*2  ]-na)%MAXSAT+1;
+            tg=(ix[sel[i]*2+1]-na)%MAXSAT+1;
+            sj=rtk->ssat+tg-1;
+            af=lam[i]*(b[i]+cw[i]*nw[i]);
+            cnt=(pc[tg-1]>0&&sj->nlref==r&&fabs(sj->nlafix-af)<1E-4)?pc[tg-1]+1:1;
+            sj->nlafix=af; sj->nlref=r; sj->nlcnt=cnt;
+            if (cnt>=iflc_nlconfirm) idx[m++]=i;
+        }
+        trace(3,"resamb_iflc: NL confirmed %d/%d\n",m,n);
+        if (m<nlmin) n=0;
+        else if (m<n) {
+            compact_iflc(n,m,idx,na,sel,lam,cw,nw,y,b,Qb,Qab);
+            n=m;
+        }
+        free(idx);
     }
     if (n>0) {
         /* fixed DD IF ambiguity (m): A=lam_NL*(N1+cw*N_WL) */

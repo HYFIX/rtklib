@@ -10,6 +10,16 @@ BIN    = t_matrix t_time t_coord t_rinex t_lambda t_atmos t_misc t_preceph t_glo
 t_geoid t_ppp t_ionex t_tle
 
 all        : $(BIN)
+
+# RTK ambiguity resolution test (includes rtkpos.c, standalone build with
+# multi-GNSS options so that MAXSAT/NFREQ match the applications)
+AMBOPTS = -DTRACE -DENAGLO -DENAQZS -DENAGAL -DENACMP -DENAIRN -DENALEO \
+          -DNFREQ=7 -DNEXOBS=3
+AMBSRC  = rtkcmn rinex solution lambda geoid sbas preceph pntpos ephemeris \
+          options ppp ppp_ar rtcm rtcm2 rtcm3 rtcm3e ionex tides
+t_rtkamb   : t_rtkamb.c $(SRC)/rtkpos.c $(SRC)/rtklib.h
+	$(CC) -O2 -I$(SRC) $(AMBOPTS) -o t_rtkamb t_rtkamb.c \
+	$(addprefix $(SRC)/,$(addsuffix .c,$(AMBSRC))) -lm -lpthread
 t_matrix   : t_matrix.o rtkcmn.o preceph.o
 t_time     : t_time.o rtkcmn.o preceph.o
 t_coord    : t_coord.o rtkcmn.o geoid.o preceph.o
@@ -85,5 +95,5 @@ utest14 :
 	./t_tle     > utest14.out
 
 clean :
-	rm -f *.o *.out *.exe $(BIN) *.stackdump gmon.out
+	rm -f *.o *.out *.exe $(BIN) t_rtkamb *.stackdump gmon.out
 
