@@ -255,11 +255,14 @@ static void test_misc(void)
     CHECK(fabs(iffact(SYS_SBS,&opt)-k)<1E-9,"SBAS noise factor");
 
     iflc_nlconfirm=1; iflc_nlpsucc=0.0; iflc_wlminn=99;
+    partial_ar=0; par_minamb=9; bie_ar=0;
     setsysopts(&opt,NULL,NULL);
     CHECK(iflc_nlconfirm==1&&iflc_wlminn==99,"options lost by setsysopts()");
+    CHECK(!partial_ar&&par_minamb==9&&!bie_ar,"AR flags lost by setsysopts()");
     resetsysopts();
     CHECK(iflc_nlconfirm==3&&iflc_nlpsucc==0.999&&iflc_wlminn==10,
           "options not reset");
+    CHECK(partial_ar==1&&par_minamb==4&&bie_ar==1,"AR flags not reset");
 }
 /* test2: MW average restart on frequency pair change -------------------------*/
 static void test_mwreset(void)

@@ -1111,6 +1111,11 @@ typedef struct {        /* RINEX options type */
     int nobs[8];        /* number of obs types {GPS,GLO,GAL,QZS,SBS,CMP,IRN,LEO} */
 } rnxopt_t;
 
+/* defaults of partial AR and BIE options (pos2-partialar,-parminamb,-bie) */
+#define DEF_PARTIAL_AR  1       /* partial ambiguity resolution flag */
+#define DEF_PAR_MINAMB  4       /* partial AR: min DD ambiguities of subset */
+#define DEF_BIE_AR      1       /* best integer equivariant estimator flag */
+
 /* defaults of iono-free (IFLC) WL/NL AR options (pos2-iflc*) */
 #define IFLC_WLMINN     10      /* min MW samples per satellite to fix WL */
 #define IFLC_WLMAXFRAC  0.25    /* max fraction of DD WL mean (cycle) */

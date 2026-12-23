@@ -542,7 +542,10 @@ extern void resetsysopts(void)
     
     resetoptbuff();
     
-    /* IFLC AR options are global variables outside of the options buffer */
+    /* AR options in global variables outside of the options buffer */
+    partial_ar    =DEF_PARTIAL_AR;
+    par_minamb    =DEF_PAR_MINAMB;
+    bie_ar        =DEF_BIE_AR;
     iflc_wlminn   =IFLC_WLMINN;
     iflc_wlmaxfrac=IFLC_WLMAXFRAC;
     iflc_wlmaxsig =IFLC_WLMAXSIG;

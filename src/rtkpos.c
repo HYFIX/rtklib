@@ -122,9 +122,9 @@ static int statlevel=0;          /* rtk status output level (0:off) */
 static FILE *fp_stat=NULL;       /* rtk status file pointer */
 static char file_stat[1024]="";  /* rtk status file original path */
 static gtime_t time_stat={0};    /* rtk status file time */
-int partial_ar = 1;             /* partial ambiguity resolution flag */
-int par_minamb = 4;             /* partial AR: min DD ambiguities of subset */
-int bie_ar = 1;                 /* best integer equivariant (BIE) estimator flag */
+int partial_ar = DEF_PARTIAL_AR; /* partial ambiguity resolution flag */
+int par_minamb = DEF_PAR_MINAMB; /* partial AR: min DD ambiguities of subset */
+int bie_ar = DEF_BIE_AR;         /* best integer equivariant (BIE) estimator flag */
 
 /* iono-free (IFLC) WL/NL AR thresholds (options pos2-iflc*) */
 int    iflc_wlminn   =IFLC_WLMINN;   /* min MW samples per satellite to fix WL */
