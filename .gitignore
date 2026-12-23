@@ -18,3 +18,6 @@ CMakeFiles
 *.pos
 *.nav
 *.nmea
+/app/consapp/convbin/gcc/convbin
+/app/consapp/rnx2rtkp/gcc/rnx2rtkp
+/app/consapp/rtkrcv/gcc/rtkrcv
