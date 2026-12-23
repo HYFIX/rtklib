@@ -1663,7 +1663,8 @@ static int readrtcmfile(const char *file, gtime_t ts, gtime_t te, gtime_t tr, do
 
     trace(3,"readrtcmfile: file=%s flag=%d index=%d\n",file,flag,index);
     
-    if (sta) init_sta(sta);
+    /* sta is not initialized here: it is overwritten only by a decoded station
+       message, to keep the RINEX header info read before by readrnxt() */
     
     if (rtcm==NULL||!(fp=fopen(file,"rb"))) {
         trace(2,"rtcm file open error: %s\n",file);
