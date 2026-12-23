@@ -507,16 +507,10 @@ static void sysopts2buff(void)
         prcopt_.freqopt=0;
     }
 }
-/* reset system options to default ---------------------------------------------
-* reset system options to default
-* args   : none
-* return : none
-*-----------------------------------------------------------------------------*/
-extern void resetsysopts(void)
+/* reset system options buffer to default ------------------------------------*/
+static void resetoptbuff(void)
 {
     int i,j;
-    
-    trace(3,"resetsysopts:\n");
     
     prcopt_=prcopt_default;
     solopt_=solopt_default;
@@ -536,6 +530,29 @@ extern void resetsysopts(void)
         antpos_[i][j]=0.0;
     }
     exsats_[0] ='\0';
+}
+/* reset system options to default ---------------------------------------------
+* reset system options to default
+* args   : none
+* return : none
+*-----------------------------------------------------------------------------*/
+extern void resetsysopts(void)
+{
+    trace(3,"resetsysopts:\n");
+    
+    resetoptbuff();
+    
+    /* IFLC AR options are global variables outside of the options buffer */
+    iflc_wlminn   =IFLC_WLMINN;
+    iflc_wlmaxfrac=IFLC_WLMAXFRAC;
+    iflc_wlmaxsig =IFLC_WLMAXSIG;
+    iflc_wlminstd =IFLC_WLMINSTD;
+    iflc_nlminfix =IFLC_NLMINFIX;
+    iflc_wltau    =IFLC_WLTAU;
+    iflc_wlmint   =IFLC_WLMINT;
+    iflc_nlconfirm=IFLC_NLCONFIRM;
+    iflc_nlqfact  =IFLC_NLQFACT;
+    iflc_nlpsucc  =IFLC_NLPSUCC;
 }
 /* get system options ----------------------------------------------------------
 * get system options
@@ -567,7 +584,9 @@ extern void setsysopts(const prcopt_t *prcopt, const solopt_t *solopt,
 {
     trace(3,"setsysopts:\n");
     
-    resetsysopts();
+    /* keep options in global variables (e.g. iflc_*): not in the arguments and
+       saved by the following saveopts() */
+    resetoptbuff();
     if (prcopt) prcopt_=*prcopt;
     if (solopt) solopt_=*solopt;
     if (filopt) filopt_=*filopt;

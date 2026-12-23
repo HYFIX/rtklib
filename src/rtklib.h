@@ -1111,6 +1111,18 @@ typedef struct {        /* RINEX options type */
     int nobs[8];        /* number of obs types {GPS,GLO,GAL,QZS,SBS,CMP,IRN,LEO} */
 } rnxopt_t;
 
+/* defaults of iono-free (IFLC) WL/NL AR options (pos2-iflc*) */
+#define IFLC_WLMINN     10      /* min MW samples per satellite to fix WL */
+#define IFLC_WLMAXFRAC  0.25    /* max fraction of DD WL mean (cycle) */
+#define IFLC_WLMAXSIG   0.15    /* max std of DD WL mean (cycle) */
+#define IFLC_WLMINSTD   0.2     /* min std of single MW sample (cycle) */
+#define IFLC_NLMINFIX   4       /* min DD ambiguities for NL search */
+#define IFLC_WLTAU      60.0    /* correlation time of MW samples (s) */
+#define IFLC_WLMINT     300.0   /* min MW arc length to fix WL (s) */
+#define IFLC_NLCONFIRM  3       /* consecutive epochs to confirm NL fix */
+#define IFLC_NLQFACT    3.0     /* NL float std inflation for success rate */
+#define IFLC_NLPSUCC    0.999   /* min bootstrapped NL success rate */
+
 typedef struct {        /* satellite status type */
     uint8_t sys;        /* navigation system */
     uint8_t vs;         /* valid satellite flag single */
@@ -1135,7 +1147,8 @@ typedef struct {        /* satellite status type */
                            for RTK iono-free WL/NL AR */
     int wln;            /* number of SD MW wide-lane samples */
     double wlf[2];      /* frequencies of SD MW wide-lane (Hz) */
-    gtime_t wlt0;       /* time of first SD MW wide-lane sample of arc */
+    gtime_t wlt;        /* time of last SD MW wide-lane sample */
+    double wlarc;       /* tracked time of SD MW wide-lane samples (s) */
     double nlafix;      /* last fixed DD IF ambiguity to reference (m) */
     int nlref;          /* reference satellite of nlafix (0: none) */
     int nlcnt;          /* consecutive epochs with the same fixed nlafix */
@@ -1165,6 +1178,7 @@ typedef struct {        /* RTK control/result type */
     int neb;            /* bytes in error message buffer */
     char errbuf[MAXERRMSG]; /* error message buffer */
     prcopt_t opt;       /* processing options */
+    int nlar;           /* IFLC NL AR executed in the last epoch (0:no,1:yes) */
 } rtk_t;
 
 typedef struct {        /* receiver raw data control type */

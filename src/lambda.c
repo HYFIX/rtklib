@@ -16,6 +16,9 @@
 *-----------------------------------------------------------------------------*/
 #include "rtklib.h"
 
+/* erf() is not declared by math.h of glibc in strict C89 mode (-ansi) -------*/
+extern double erf(double x);
+
 /* constants/macros ----------------------------------------------------------*/
 
 #define LOOPMAX     10000           /* maximum count of search loop */

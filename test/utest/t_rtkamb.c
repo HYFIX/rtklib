@@ -10,6 +10,9 @@
 *   test3: TCAR EWL/WL/NL AR with 3 frequencies (resamb_multistep)
 *   test4: IFLC WL gate by MW arc length, NL fix confirmation over epochs and
 *          NL bootstrapped success-rate test
+*   test5: NL confirmation with reference change and with skipped epochs
+*   test6: MW arc length in backward processing and with data gaps (udbias)
+*   test7: success rate vs lambda_ex(), SBAS IF noise factor, option reset
 *-----------------------------------------------------------------------------*/
 #include "../../src/rtkpos.c"
 
@@ -62,6 +65,10 @@ static const struct {int sys; const char *name; int prn0; double f1,f2;} sys1[]=
 };
 #define NSYS1 ((int)(sizeof(sys1)/sizeof(sys1[0])))
 
+/* event before the last call: 1:sat0 lower than others, 2:sat0 gets WL as new
+   highest satellite, 3:epoch without AR */
+static int event=0;
+
 /* run IFLC AR; badwl: sat index with corrupted WL, nowl: sat without WL,
    arc: MW arc length (s), ncall: calls (epochs), nexp0: expected fixes of the
    last call (-1: all WL-fixed pairs) */
@@ -98,13 +105,22 @@ static void test_iflc_ex(int badwl, int nowl, double arc, int ncall, int nexp0,
             ss->wln=20; ss->wlv=19*SQR(0.05);
             ss->wlm=N1-N2+0.31+0.02*rnd();
             ss->wlf[0]=f1; ss->wlf[1]=f2;
-            ss->wlt0=timeadd(rtk.sol.time,-arc);
+            ss->wlarc=arc;
             if (i==badwl) ss->wlm+=0.5;
             if (i==nowl ) ss->wln=0;
         }
     }
     bias=mat(rtk.nx,1); xa=mat(rtk.nx,1);
     for (i=0;i<ncall;i++) {
+        if (i==ncall-1) {
+            if (event==3) nlepoch(&rtk);
+            for (k=0;k<NSYS1;k++) {
+                ssat_t *ss=rtk.ssat+sats[k][0]-1;
+                if (event==1) ss->azel[1]=20.0*D2R;
+                if (event==2) ss->wln=20;
+            }
+        }
+        nlepoch(&rtk);
         n=resamb_iflc(&rtk,bias,xa);
         rtk.sol.time=timeadd(rtk.sol.time,1.0);
     }
@@ -138,7 +154,7 @@ static void test_iflc_ex(int badwl, int nowl, double arc, int ncall, int nexp0,
     for (k=0;k<NSYS1;k++) {
         if (badwl>=0) CHECK(rtk.ssat[sats[k][badwl]-1].fix[0]!=2,
                             "%s: bad WL sat fixed (%s)",label,sys1[k].name);
-        if (nowl >=0) CHECK(rtk.ssat[sats[k][nowl ]-1].fix[0]!=2,
+        if (nowl >=0&&event!=2) CHECK(rtk.ssat[sats[k][nowl ]-1].fix[0]!=2,
                             "%s: no-WL sat fixed (%s)",label,sys1[k].name);
     }
     free(bias); free(xa);
@@ -168,6 +184,82 @@ static void test_iflc_gates(void)
         iflc_nlqfact=qf;
     }
     iflc_nlconfirm=nc;
+}
+/* test5: NL confirmation with reference change/skipped epoch -----------------*/
+static void test_confirm(void)
+{
+    int nc=iflc_nlconfirm;
+    iflc_nlconfirm=3;
+    event=1; test_iflc_ex(-1,-1,1000.0,4,-1,"reference set lower");
+    event=2; test_iflc_ex(-1, 0,1000.0,4,-1,"new highest satellite");
+    event=3; test_iflc_ex(-1,-1,1000.0,3, 0,"epoch without AR");
+    event=0;
+    iflc_nlconfirm=nc;
+}
+/* test6: MW arc length -------------------------------------------------------*/
+static void test_arc(double dt, int n, double gap, double arc, int ok,
+                     const char *label)
+{
+    prcopt_t opt=prcopt_default;
+    rtk_t rtk;
+    nav_t nav={0};
+    obsd_t obs[2]={{{0}}};
+    gtime_t t=epoch2time((double []){2024,6,1,0,0,0});
+    int sat=satno(SYS_GPS,5),iu[1]={0},ir[1]={1},sv[1],i,k;
+    ssat_t *ss;
+
+    opt.mode=PMODE_KINEMA; opt.nf=2; opt.ionoopt=IONOOPT_IFLC;
+    init_rtk(&rtk,&opt);
+    sv[0]=sat; ss=rtk.ssat+sat-1;
+    rtk.x[IB(sat,0,&opt)]=1.0;
+    rtk.P[IB(sat,0,&opt)*(rtk.nx+1)]=1.0;
+    for (i=0;i<n;i++) {
+        for (k=0;k<2;k++) {
+            obs[k].time=t; obs[k].sat=sat; obs[k].rcv=k+1;
+            obs[k].code[0]=CODE_L1C; obs[k].code[1]=CODE_L2W;
+            obs[k].P[0]=2.2E7+k*10.0; obs[k].P[1]=2.2E7+k*10.0+2.0;
+            obs[k].L[0]=obs[k].P[0]*FREQ1/CLIGHT+1000.0;
+            obs[k].L[1]=obs[k].P[1]*FREQ2/CLIGHT+800.0;
+        }
+        ss->outc[0]=0; /* phase tracked (reset by relpos()) */
+        udbias(&rtk,dt,obs,sv,iu,ir,1,&nav);
+        t=timeadd(t,i==0&&gap>0.0?gap:dt);
+    }
+    printf("test6 %-26s: wln=%d arc=%.0f (expected %.0f) ok=%d\n",label,
+           ss->wln,ss->wlarc,arc,wlok(ss,iflc_wlminn));
+    CHECK(fabs(ss->wlarc-arc)<1E-6,"%s: arc=%.3f",label,ss->wlarc);
+    CHECK(wlok(ss,iflc_wlminn)==ok,"%s: wlok",label);
+    rtkfree(&rtk);
+}
+/* test7: success rate, noise factor, option reset ----------------------------*/
+static void test_misc(void)
+{
+    prcopt_t opt=prcopt_default;
+    double A[64],Q[64],a[8]={0},F[16],s[2],ps,ps0,k,dmax=0.0,qf=iflc_nlqfact;
+    int i,j;
+
+    iflc_nlqfact=1.0;
+    for (j=0;j<200;j++) {
+        for (i=0;i<64;i++) A[i]=0.15*rnd();
+        matmul("NT",8,8,8,1.0,A,A,0.0,Q);
+        for (i=0;i<8;i++) Q[i*9]+=1E-3;
+        if (lambda_ex(8,2,a,Q,F,s,&ps0)) continue;
+        ps=nlsucc(8,Q);
+        if (fabs(ps-ps0)>dmax) dmax=fabs(ps-ps0);
+    }
+    iflc_nlqfact=qf;
+    printf("test7 success rate: max diff to lambda_ex()=%.1e\n",dmax);
+    CHECK(dmax<1E-6,"success rate differs from lambda_ex()");
+
+    k=(pow(FREQ1,4)+pow(FREQ5,4))/SQR(SQR(FREQ1)-SQR(FREQ5));
+    CHECK(fabs(iffact(SYS_SBS,&opt)-k)<1E-9,"SBAS noise factor");
+
+    iflc_nlconfirm=1; iflc_nlpsucc=0.0; iflc_wlminn=99;
+    setsysopts(&opt,NULL,NULL);
+    CHECK(iflc_nlconfirm==1&&iflc_wlminn==99,"options lost by setsysopts()");
+    resetsysopts();
+    CHECK(iflc_nlconfirm==3&&iflc_nlpsucc==0.999&&iflc_wlminn==10,
+          "options not reset");
 }
 /* test2: MW average restart on frequency pair change -------------------------*/
 static void test_mwreset(void)
@@ -266,6 +358,12 @@ int main(void)
     test_mwreset();
     test_tcar();
     test_iflc_gates();
+    test_confirm();
+    test_arc(  1.0,400,0.0,399.0,1,"forward 1 Hz");
+    test_arc( -1.0,400,0.0,399.0,1,"backward 1 Hz");
+    test_arc( 30.0, 11,0.0,300.0,1,"forward 30 s");
+    test_arc(  1.0, 10,300.0,68.0,0,"300 s gap");
+    test_misc();
     printf("%s (%d failure%s)\n",nfail?"FAILED":"OK",nfail,nfail==1?"":"s");
     return nfail?1:0;
 }
