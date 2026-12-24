@@ -34,6 +34,9 @@
 *           2026/12/20  1.15 add options pos2-iflcwltau, pos2-iflcwlmint,
 *                            pos2-iflcnlconfirm, pos2-iflcnlqfact,
 *                            pos2-iflcnlpsucc
+*           2026/12/22  1.16 reset AR options in global variables by
+*                            resetsysopts()
+*           2026/12/24  1.17 add option pos2-combfix
 *-----------------------------------------------------------------------------*/
 #include "rtklib.h"
 
@@ -46,6 +49,7 @@ static double elmask_,elmaskar_,elmaskhold_;
 static double antpos_[2][3];
 static char exsats_[1024];
 static char snrmask_[NFREQ][1024];
+int comb_fix=COMBFIX_ANY;       /* fix of combined solution (COMBFIX_???) */
 extern int partial_ar;
 extern int par_minamb;
 extern int bie_ar;
@@ -75,6 +79,7 @@ extern double iflc_nlqfact,iflc_nlpsucc;
 #define STSOPT  "0:off,1:state,2:residual"
 #define ARMOPT  "0:off,1:continuous,2:instantaneous,3:fix-and-hold,4:wl-nl,5:tcar"
 #define POSOPT  "0:llh,1:xyz,2:single,3:posfile,4:rinexhead,5:rtcm,6:raw"
+#define CFXOPT  "0:any,1:both"
 #define TIDEOPT "0:off,1:on,2:otl"
 #define PHWOPT  "0:off,1:on,2:precise"
 
@@ -108,6 +113,7 @@ EXPORT opt_t sysopts[]={
     {"pos2-partialar",  3,  (void *)&partial_ar,         SWTOPT },
     {"pos2-parminamb",  0,  (void *)&par_minamb,         ""     },
     {"pos2-bie",        3,  (void *)&bie_ar,             SWTOPT },
+    {"pos2-combfix",    3,  (void *)&comb_fix,           CFXOPT },
     {"pos2-iflcwlminn", 0,  (void *)&iflc_wlminn,        ""     },
     {"pos2-iflcwlmaxfrac",1,(void *)&iflc_wlmaxfrac,     "cyc"  },
     {"pos2-iflcwlmaxsig",1, (void *)&iflc_wlmaxsig,      "cyc"  },
@@ -542,10 +548,11 @@ extern void resetsysopts(void)
     
     resetoptbuff();
     
-    /* AR options in global variables outside of the options buffer */
+    /* options in global variables outside of the options buffer */
     partial_ar    =DEF_PARTIAL_AR;
     par_minamb    =DEF_PAR_MINAMB;
     bie_ar        =DEF_BIE_AR;
+    comb_fix      =COMBFIX_ANY;
     iflc_wlminn   =IFLC_WLMINN;
     iflc_wlmaxfrac=IFLC_WLMAXFRAC;
     iflc_wlmaxsig =IFLC_WLMAXSIG;

@@ -43,6 +43,8 @@
 *                            fix bug on select best solution in static mode
 *                            delete function to use L2 instead of L5 PCV
 *                            writing solution file in binary mode
+*           2026/12/24  1.25 add option pos2-combfix (fix of combined solution
+*                            only if forward and backward are fixed and agree)
 *-----------------------------------------------------------------------------*/
 #include "rtklib.h"
 
@@ -53,6 +55,8 @@
 #define MAXINFILE   1000         /* max number of input files */
 
 /* constants/global variables ------------------------------------------------*/
+
+extern int comb_fix;            /* fix of combined solution (options.c) */
 
 static pcvs_t pcvss={0};        /* receiver antenna parameters */
 static pcvs_t pcvsr={0};        /* satellite antenna parameters */
@@ -421,13 +425,17 @@ static int valcomb(const sol_t *solf, const sol_t *solb)
     }
     return 1;
 }
-/* combine forward/backward solutions and output results ---------------------*/
+/* combine forward/backward solutions and output results -----------------------
+* notes  : comb_fix=COMBFIX_BOTH (pos2-combfix=both): a fix is kept only if the
+*          epoch is fixed in both directions and both agree (valcomb()). others
+*          are output as float with the position and the std unchanged
+*-----------------------------------------------------------------------------*/
 static void combres(FILE *fp, const prcopt_t *popt, const solopt_t *sopt)
 {
     gtime_t time={0};
     sol_t sols={{0}},sol={{0}};
     double tt,Qf[9],Qb[9],Qs[9],rbs[3]={0},rb[3]={0},rr_f[3],rr_b[3],rr_s[3];
-    int i,j,k,solstatic,pri[]={0,1,2,3,4,5,1,6};
+    int i,j,k,both,solstatic,pri[]={0,1,2,3,4,5,1,6};
     
     trace(3,"combres : isolf=%d isolb=%d\n",isolf,isolb);
     
@@ -435,6 +443,7 @@ static void combres(FILE *fp, const prcopt_t *popt, const solopt_t *sopt)
               (popt->mode==PMODE_STATIC||popt->mode==PMODE_PPP_STATIC);
     
     for (i=0,j=isolb-1;i<isolf&&j>=0;i++,j--) {
+        both=0;
         
         if ((tt=timediff(solf[i].time,solb[j].time))<-DTTOL) {
             sols=solf[i];
@@ -455,10 +464,12 @@ static void combres(FILE *fp, const prcopt_t *popt, const solopt_t *sopt)
             for (k=0;k<3;k++) rbs[k]=rbb[k+j*3];
         }
         else {
+            both=1;
             sols=solf[i];
             sols.time=timeadd(sols.time,-tt/2.0);
             
-            if ((popt->mode==PMODE_KINEMA||popt->mode==PMODE_MOVEB)&&
+            if ((popt->mode==PMODE_KINEMA||popt->mode==PMODE_MOVEB||
+                 comb_fix==COMBFIX_BOTH)&&
                 sols.stat==SOLQ_FIX) {
                 
                 /* degrade fix to float if validation failed */
@@ -511,6 +522,10 @@ static void combres(FILE *fp, const prcopt_t *popt, const solopt_t *sopt)
                 sols.qv[4]=(float)Qs[5];
                 sols.qv[5]=(float)Qs[2];
             }
+        }
+        /* fix in only one direction */
+        if (comb_fix==COMBFIX_BOTH&&!both&&sols.stat==SOLQ_FIX) {
+            sols.stat=SOLQ_FLOAT;
         }
         if (!solstatic) {
             outsol(fp,&sols,rbs,sopt);

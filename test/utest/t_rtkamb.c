@@ -19,6 +19,8 @@
 #define NSAT_SYS 6
 #define POS0 {-3976219.0,3382372.0,3652512.0}
 
+extern int comb_fix; /* options.c */
+
 static int nfail=0;
 
 #define CHECK(c,...) do { if (!(c)) {nfail++; printf("  FAIL: "); \
@@ -256,13 +258,16 @@ static void test_misc(void)
 
     iflc_nlconfirm=1; iflc_nlpsucc=0.0; iflc_wlminn=99;
     partial_ar=0; par_minamb=9; bie_ar=0;
+    str2opt(searchopt("pos2-combfix",sysopts),"both");
     setsysopts(&opt,NULL,NULL);
     CHECK(iflc_nlconfirm==1&&iflc_wlminn==99,"options lost by setsysopts()");
-    CHECK(!partial_ar&&par_minamb==9&&!bie_ar,"AR flags lost by setsysopts()");
+    CHECK(!partial_ar&&par_minamb==9&&!bie_ar&&
+          comb_fix==COMBFIX_BOTH,"AR flags lost by setsysopts()");
     resetsysopts();
     CHECK(iflc_nlconfirm==3&&iflc_nlpsucc==0.999&&iflc_wlminn==10,
           "options not reset");
-    CHECK(partial_ar==1&&par_minamb==4&&bie_ar==1,"AR flags not reset");
+    CHECK(partial_ar==1&&par_minamb==4&&bie_ar==1&&
+          comb_fix==COMBFIX_ANY,"AR flags not reset");
 }
 /* test2: MW average restart on frequency pair change -------------------------*/
 static void test_mwreset(void)

@@ -1116,6 +1116,10 @@ typedef struct {        /* RINEX options type */
 #define DEF_PAR_MINAMB  4       /* partial AR: min DD ambiguities of subset */
 #define DEF_BIE_AR      1       /* best integer equivariant estimator flag */
 
+/* fix solution of combined forward/backward (pos2-combfix) */
+#define COMBFIX_ANY     0       /* fix if forward or backward is fixed */
+#define COMBFIX_BOTH    1       /* fix only if both are fixed and agree */
+
 /* defaults of iono-free (IFLC) WL/NL AR options (pos2-iflc*) */
 #define IFLC_WLMINN     10      /* min MW samples per satellite to fix WL */
 #define IFLC_WLMAXFRAC  0.25    /* max fraction of DD WL mean (cycle) */
