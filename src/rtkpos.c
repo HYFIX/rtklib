@@ -70,6 +70,9 @@
 *                           per system/frequency pair
 *                           IFLC NL bootstrapped success-rate test with inflated
 *                           covariance (pos2-iflcnlqfact, pos2-iflcnlpsucc)
+*           2026/12/22 1.20 fix IFLC AR gates: MW arc length in backward runs
+*                           and with data gaps, order of NL success rate, NL
+*                           confirmation with reference change/skipped epochs
 *-----------------------------------------------------------------------------*/
 #include <stdarg.h>
 #include "rtklib.h"

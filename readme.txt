@@ -450,3 +450,70 @@ UPDATE HISTORY
                           (no spurious ambiguity resets)
                         - ephemeris: BDS SSR IOD computed on BDT time scale
                         - rtklib.h: shared MAXAGESSR_BIAS (ssr bias max age)
+
+2026/12/18  HYFIX fork  feat: ambiguity resolution for iono-free (IFLC) RTK
+ - 2026/12/21           (pos1-ionoopt=dual-freq) by wide-lane/narrow-lane:
+                        - WL fixed by the averaged Melbourne-Wubbena LC, NL by
+                          LAMBDA with ratio test and partial AR
+                        - NL bootstrapped success-rate test, confirmation of
+                          NL fixes over consecutive epochs, min MW arc length
+                        - iono-free measurement variance by the exact noise
+                          factor per system and frequency pair
+                        - GLONASS (FDMA) is excluded
+                        fix: WL-NL and TCAR constraint solvers used a wrong
+                          matrix layout (false fixes)
+                        fix: partial AR min subset size by pos2-parminamb
+                          instead of pos2-arminfix
+                        fix: BIE falls back to ILS and partial AR if the ratio
+                          test fails, fix-and-hold works with BIE
+                        options added (default in parentheses):
+                          pos2-parminamb     (4)     min DD ambiguities of
+                                                     partial AR subset
+                          pos2-iflcwlminn    (10)    min MW samples to fix WL
+                          pos2-iflcwlmaxfrac (0.25)  max fraction of WL (cyc)
+                          pos2-iflcwlmaxsig  (0.15)  max std of WL mean (cyc)
+                          pos2-iflcwlminstd  (0.2)   min std of MW sample (cyc)
+                          pos2-iflcwltau     (60)    MW correlation time (s)
+                          pos2-iflcwlmint    (300)   min MW arc to fix WL (s)
+                          pos2-iflcnlminfix  (4)     min DD ambiguities of NL
+                          pos2-iflcnlconfirm (3)     epochs to confirm NL fix
+                          pos2-iflcnlqfact   (3)     inflation of NL float std
+                                                     for success rate
+                          pos2-iflcnlpsucc   (0.999) min NL success rate
+                                                     (0: no test)
+                        note: the default gates are conservative. a smaller
+                          pos2-iflcnlqfact gives more fixes but a higher risk
+                          of wrong fixes, especially in short sessions. for
+                          short baselines L1/L2 AR with pos1-ionoopt=brdc is
+                          more suitable than iono-free
+
+2026/12/22  HYFIX fork  fix: IFLC AR reliability gates:
+                        - AR never fixed in backward processing (negative MW
+                          arc length)
+                        - MW arc counts tracked time, a data gap adds at most
+                          one correlation time (pos2-iflcwltau, min 60 s)
+                        - NL success rate was underestimated (order of
+                          conditioning)
+                        - NL confirmation kept if the reference satellite
+                          changes, restarted if AR was skipped in an epoch
+                        - erf() declared for builds with -ansi on glibc
+                        - SBAS iono-free noise factor by L1/L5
+                        fix: resetsysopts() resets the AR options pos2-iflc*,
+                          pos2-partialar, pos2-parminamb and pos2-bie. keys
+                          missing in a loaded configuration file are now set
+                          to the default instead of the previous value. the
+                          rtkrcv command line options -nopar and -nobie are
+                          therefore overridden by the load command
+                        fix: ant1/ant2-postype=rinexhead failed with "no
+                          position in rinex header". marker name, antenna type
+                          and antenna delta of the header are used again too
+
+2026/12/24  HYFIX fork  add option pos2-combfix for combined solutions
+                          (pos1-soltype=combined):
+                        - any  (default): fix if the forward or the backward
+                          solution is fixed. if only one is fixed it is output
+                          without comparison to the other
+                        - both: fix only if both are fixed and agree within
+                          4-sigma, in all positioning modes including static.
+                          other fixes are output as float (Q=2) with position
+                          and std unchanged: use the Q flag to filter them
